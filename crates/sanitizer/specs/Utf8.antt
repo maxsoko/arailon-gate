@@ -1,0 +1,68 @@
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌
+from native.Bool use eqb, leb, ltb
+from native.List use get_or, length
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from std.List use List
+
+abbrev pub is_cont : ℕ → Bool
+is_cont b = leb 128 b && leb b 191
+
+abbrev pub utf8_step : (buf : List ℕ) (pos : ℕ) → ℕ
+utf8_step buf pos =
+  cond (ltb pos (length buf))
+    (let b0 = get_or buf pos 0 in
+     cond (ltb b0 128) 1
+       (cond (leb 194 b0 && leb b0 223)
+         (cond (leb (pos + 2) (length buf) && is_cont (get_or buf (pos + 1) 0)) 2 0)
+         (cond (eqb b0 224)
+           (cond
+             (leb (pos + 3) (length buf)
+              && leb 160 (get_or buf (pos + 1) 0) && leb (get_or buf (pos + 1) 0) 191
+              && is_cont (get_or buf (pos + 2) 0))
+             3 0)
+           (cond ((leb 225 b0 && leb b0 236) || (leb 238 b0 && leb b0 239))
+             (cond
+               (leb (pos + 3) (length buf)
+                && is_cont (get_or buf (pos + 1) 0)
+                && is_cont (get_or buf (pos + 2) 0))
+               3 0)
+             (cond (eqb b0 237)
+               (cond
+                 (leb (pos + 3) (length buf)
+                  && leb 128 (get_or buf (pos + 1) 0) && leb (get_or buf (pos + 1) 0) 159
+                  && is_cont (get_or buf (pos + 2) 0))
+                 3 0)
+               (cond (eqb b0 240)
+                 (cond
+                   (leb (pos + 4) (length buf)
+                    && leb 144 (get_or buf (pos + 1) 0) && leb (get_or buf (pos + 1) 0) 191
+                    && is_cont (get_or buf (pos + 2) 0)
+                    && is_cont (get_or buf (pos + 3) 0))
+                   4 0)
+                 (cond (leb 241 b0 && leb b0 243)
+                   (cond
+                     (leb (pos + 4) (length buf)
+                      && is_cont (get_or buf (pos + 1) 0)
+                      && is_cont (get_or buf (pos + 2) 0)
+                      && is_cont (get_or buf (pos + 3) 0))
+                     4 0)
+                   (cond (eqb b0 244)
+                     (cond
+                       (leb (pos + 4) (length buf)
+                        && leb 128 (get_or buf (pos + 1) 0) && leb (get_or buf (pos + 1) 0) 143
+                        && is_cont (get_or buf (pos + 2) 0)
+                        && is_cont (get_or buf (pos + 3) 0))
+                       4 0)
+                     0))))))))
+    0
+
+abbrev pub utf8_valid_go : (fuel : ℕ) (buf : List ℕ) (i : ℕ) → Bool
+utf8_valid_go zero buf i = leb (length buf) i
+utf8_valid_go (suc k) buf i =
+  cond (ltb i (length buf))
+    (let step = utf8_step buf i in
+     cond (ltb 0 step) (utf8_valid_go k buf (i + step)) false)
+    true
+
+abbrev pub is_valid_utf8 : List ℕ → Bool
+is_valid_utf8 buf = utf8_valid_go (length buf) buf 0

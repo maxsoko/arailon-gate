@@ -1,0 +1,281 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Auto use with_elements
+from Rattle.detectors.crate.needs use
+    card-match_card-returns-goal, card-match_card-scan-preserved-goal,
+    detect_at-returns-clause-bound-goal, detect_at-returns-clause-val-goal,
+    email-scan_email_domain-dom-preserved-goal, secret-akia_body_ok-akia-preserved-goal,
+    secret-match_akia-returns-then-buf-ne65-goal
+from Rattle.detectors.specs.Card use card_scan_go
+from Rattle.detectors.specs.Lemmas.Bounds use match_card_props, match_email_props, match_ipv4_props, match_secret_props, match_ssn_props
+from Rattle.detectors.specs.Chars use is_alpha
+from Rattle.detectors.specs.Email use email_domain_go
+from Rattle.detectors.specs.Secret use akia_body_go, match_akia
+from native.Bool use eqb, leb, ltb
+from native.List use get_elem?-eq-get_or, get_or, get_or-eq_default, length
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+pub ruleset default_tactic = (with_elements)
+
+card_unfold : (n : ℕ) (buf : List ℕ) (pos i digits : ℕ) (prev_sep : Bool) (best : ℕ) →
+    0 < n →
+    card_scan_go n buf pos i digits prev_sep best
+      ≡ card_scan_go (suc (n - 1)) buf pos i digits prev_sep best
+card_unfold n buf pos i digits prev_sep best h =
+    let e : n ≡ suc (n - 1) = omega only h in
+    ap (λ m. card_scan_go m buf pos i digits prev_sep best) e
+
+email_unfold : (n : ℕ) (buf : List ℕ) (i labels cur_len : ℕ) (cur_alpha last_alnum : Bool) (best : ℕ) →
+    0 < n →
+    email_domain_go n buf i labels cur_len cur_alpha last_alnum best
+      ≡ email_domain_go (suc (n - 1)) buf i labels cur_len cur_alpha last_alnum best
+email_unfold n buf i labels cur_len cur_alpha last_alnum best h =
+    let e : n ≡ suc (n - 1) = omega only h in
+    ap (λ m. email_domain_go m buf i labels cur_len cur_alpha last_alnum best) e
+
+akia_unfold : (n : ℕ) (buf : List ℕ) (i : ℕ) →
+    0 < n →
+    akia_body_go n buf i ≡ akia_body_go (suc (n - 1)) buf i
+akia_unfold n buf i h =
+    let e : n ≡ suc (n - 1) = omega only h in
+    ap (λ m. akia_body_go m buf i) e
+
+bool_and_false : (a b : Bool) → b ≡ false → (a && b) ≡ false
+bool_and_false false _ _ = refl
+bool_and_false true _ h = h
+
+akia_zero_of_eqb : (prev : ℕ) (buf : List ℕ) (pos : ℕ) →
+    (eqb (get_or buf pos 0) 65 ≡ false)
+    ⊎ (eqb (get_or buf (pos + 1) 0) 75 ≡ false)
+    ⊎ (eqb (get_or buf (pos + 2) 0) 73 ≡ false)
+    ⊎ (eqb (get_or buf (pos + 3) 0) 65 ≡ false) →
+    0 ≡ match_akia prev buf pos
+akia_zero_of_eqb prev buf pos h =
+    elim h [
+      | inl e0 ↦ grind only (e0, bool_and_false)
+      | inr (inl e1) ↦ grind only (e1, bool_and_false)
+      | inr (inr (inl e2)) ↦ grind only (e2, bool_and_false)
+      | inr (inr (inr e3)) ↦ grind only (e3, bool_and_false)
+    ]
+
+pub card-match_card-scan-preserved {𝓁} : card-match_card-scan-preserved-goal {𝓁}
+card-match_card-scan-preserved known =
+    let step = card_unfold (known.bounded_end-limit.result - known.scan.i)
+          known.args.buf.now known.args.pos known.scan.i known.scan.digits known.scan.prev_sep known.scan.best
+          (omega only known.scan-test.is)
+    in
+    elim known.if-is_digit.branch [
+      | inl way ↦
+          elim way.after-if-digits-ge13.branch [
+            | inl w1 ↦ grind (with_elements, step)
+            | inr w2 ↦
+                elim w2.not-then-digits-ge13.branch [
+                  | inl a ↦ grind (with_elements, step)
+                  | inr (inl b) ↦ grind (with_elements, step)
+                  | inr (inr c) ↦ grind (with_elements, step)
+                ]
+          ]
+      | inr way ↦
+          elim way.after-if-b-eq32.branch [
+            | inl w1 ↦ grind (with_elements, step)
+            | inr w2 ↦ grind (with_elements, step)
+          ]
+    ]
+
+pub card-match_card-returns {𝓁} : card-match_card-returns-goal {𝓁}
+card-match_card-returns known =
+    elim known.after-scan.branch [
+      | inl way ↦
+          let step = card_unfold (known.bounded_end-limit.result - known.scan.i)
+                known.args.buf.now known.args.pos known.scan.i known.scan.digits known.scan.prev_sep known.scan.best
+                (omega only way.scan-test.is)
+          in
+          elim way.after-if-digits-ge13.branch [
+            | inl w1 ↦
+                elim known.if-best-pos.branch [
+                  | inl p1 ↦ grind (with_elements, step)
+                  | inr p2 ↦ grind (with_elements, step)
+                ]
+            | inr w2 ↦
+                elim w2.not-then-digits-ge13.branch [
+                  | inl a ↦
+                      elim known.if-best-pos.branch [
+                        | inl p1 ↦ grind (with_elements, step)
+                        | inr p2 ↦ grind (with_elements, step)
+                      ]
+                  | inr (inl b) ↦
+                      elim known.if-best-pos.branch [
+                        | inl p1 ↦ grind (with_elements, step)
+                        | inr p2 ↦ grind (with_elements, step)
+                      ]
+                  | inr (inr c) ↦
+                      elim known.if-best-pos.branch [
+                        | inl p1 ↦ grind (with_elements, step)
+                        | inr p2 ↦ grind (with_elements, step)
+                      ]
+                ]
+          ]
+      | inr (inl way) ↦
+          let step = card_unfold (known.bounded_end-limit.result - known.scan.i)
+                known.args.buf.now known.args.pos known.scan.i known.scan.digits known.scan.prev_sep known.scan.best
+                (omega only way.scan-test.is)
+          in
+          elim way.not-then-not-prev_sep.branch [
+            | inl a ↦
+                elim known.if-best-pos.branch [
+                  | inl p1 ↦ grind (with_elements, step)
+                  | inr p2 ↦ grind (with_elements, step)
+                ]
+            | inr b ↦
+                elim known.if-best-pos.branch [
+                  | inl p1 ↦ grind (with_elements, step)
+                  | inr p2 ↦ grind (with_elements, step)
+                ]
+          ]
+      | inr (inr way) ↦
+          elim known.if-best-pos.branch [
+            | inl p1 ↦ grind (with_elements)
+            | inr p2 ↦ grind (with_elements)
+          ]
+    ]
+
+pub email-scan_email_domain-dom-preserved {𝓁} : email-scan_email_domain-dom-preserved-goal {𝓁}
+email-scan_email_domain-dom-preserved known =
+    let step = email_unfold (known.args.lim - known.dom.i)
+          known.args.buf.now known.dom.i known.dom.labels known.dom.cur_len
+          known.dom.cur_alpha known.dom.last_alnum known.dom.best
+          (omega only known.dom-test.is)
+    in
+    elim known.if-is_email_domain.branch [
+      | inl way ↦
+          let at_eq : way.if-i-len.next_not_at ≡ not (eqb (get_or known.args.buf.now way.i.result 0) 64) =
+            elim way.if-i-len.branch [
+              | inl at_end ↦
+                  let d0 : get_or known.args.buf.now way.i.result 0 ≡ 0 =
+                    get_or-eq_default known.args.buf.now 0 (omega only (at_end.if-i-len.is, way.len.ensures.value))
+                  in grind only (at_end.next_not_at-is, d0)
+              | inr in_b ↦ grind (with_elements)
+            ]
+          in
+          let alpha_eq : way.after-if-cur_alpha.value ≡ (known.dom.cur_alpha && is_alpha known.element-buf.value) =
+            elim way.after-if-cur_alpha.branch [
+              | inl a1 ↦ grind (with_elements)
+              | inr a2 ↦
+                  elim a2.not-then-cur_alpha.branch [
+                    | inl b1 ↦ grind (with_elements)
+                    | inr b2 ↦ grind (with_elements)
+                  ]
+            ]
+          in
+          elim way.not-then-cur_len-eq0.branch [
+            | inl nl ↦
+                elim way.after-if-labels-ge1.branch [
+                  | inl b1 ↦ grind (with_elements, step, at_eq, alpha_eq)
+                  | inr b2 ↦
+                      elim b2.not-then-labels-ge1.branch [
+                        | inl c1 ↦ grind (with_elements, step, at_eq, alpha_eq)
+                        | inr (inl c2) ↦ grind (with_elements, step, at_eq, alpha_eq)
+                        | inr (inr (inl c3)) ↦ grind (with_elements, step, at_eq, alpha_eq)
+                        | inr (inr (inr (inl c4))) ↦ grind (with_elements, step, at_eq, alpha_eq)
+                        | inr (inr (inr (inr c5))) ↦ grind (with_elements, step, at_eq, alpha_eq)
+                      ]
+                ]
+            | inr zl ↦
+                elim way.after-if-labels-ge1.branch [
+                  | inl b1 ↦ grind (with_elements, step, at_eq, alpha_eq)
+                  | inr b2 ↦
+                      elim b2.not-then-labels-ge1.branch [
+                        | inl c1 ↦ grind (with_elements, step, at_eq, alpha_eq)
+                        | inr (inl c2) ↦ grind (with_elements, step, at_eq, alpha_eq)
+                        | inr (inr (inl c3)) ↦ grind (with_elements, step, at_eq, alpha_eq)
+                        | inr (inr (inr (inl c4))) ↦ grind (with_elements, step, at_eq, alpha_eq)
+                        | inr (inr (inr (inr c5))) ↦ grind (with_elements, step, at_eq, alpha_eq)
+                      ]
+                ]
+          ]
+      | inr way ↦ grind (with_elements, step)
+    ]
+
+pub secret-akia_body_ok-akia-preserved {𝓁} : secret-akia_body_ok-akia-preserved-goal {𝓁}
+secret-akia_body_ok-akia-preserved known =
+    let step = akia_unfold (16 - known.akia.k) known.args.buf.now (known.args.start + known.akia.k)
+          (omega only known.akia-test.is)
+    in
+    grind (with_elements, step)
+
+pub secret-match_akia-returns-then-buf-ne65 {𝓁} : secret-match_akia-returns-then-buf-ne65-goal {𝓁}
+secret-match_akia-returns-then-buf-ne65 known =
+    let buf = known.args.buf.now in
+    let pos = known.args.pos in
+    let b0_lt : pos < length buf = omega only (known.len.ensures.value, known.if-len-lt20.is, known.requires) in
+    let b1_lt : pos + 1 < length buf = omega only (known.len.ensures.value, known.if-len-lt20.is, known.requires) in
+    let b2_lt : pos + 2 < length buf = omega only (known.len.ensures.value, known.if-len-lt20.is, known.requires) in
+    let b3_lt : pos + 3 < length buf = omega only (known.len.ensures.value, known.if-len-lt20.is, known.requires) in
+    let g0 = get_elem?-eq-get_or buf 0 b0_lt in
+    let g1 = get_elem?-eq-get_or buf 0 b1_lt in
+    let g2 = get_elem?-eq-get_or buf 0 b2_lt in
+    let g3 = get_elem?-eq-get_or buf 0 b3_lt in
+    akia_zero_of_eqb known.args.prev buf pos
+      (elim known.after-if-buf-ne65-2.branch [
+        | inl w1 ↦
+            elim w1.after-if-buf-ne65-3.branch [
+              | inl w2 ↦
+                  elim w2.after-if-buf-ne65-4.branch [
+                    | inl a ↦ inl (grind only (known.element-buf.is, g0, a.if-buf-ne65.is))
+                    | inr b ↦ inr (inl (grind only (b.element-buf-2.is, g1, b.if-buf-ne75.is)))
+                  ]
+              | inr c ↦ inr (inr (inl (grind only (c.element-buf-3.is, g2, c.if-buf-ne73.is))))
+            ]
+        | inr d ↦ inr (inr (inr (grind only (d.element-buf-4.is, g3, d.if-buf-ne65-else-buf-ne73.is))))
+      ])
+
+
+le_of_props : (pos len n : ℕ) → pos ≤ len → (0 < n → pos + n ≤ len) → pos + n ≤ len
+le_of_props pos len n ple hp =
+    let c : (0 < n) ⊎ (n ≡ 0) = omega in
+    elim c [ inl h ↦ hp h | inr z ↦ omega only (ple, z) ]
+
+pub detect_at-returns-clause-val {𝓁} : detect_at-returns-clause-val-goal {𝓁}
+detect_at-returns-clause-val known =
+    grind only (
+      known.match_secret-l_sec.ensures.value,
+      known.match_card-l_card.ensures.value,
+      known.match_email-l_email.ensures.value,
+      known.match_ssn-l_ssn.ensures.value,
+      known.match_ipv4-l_ip.ensures.value,
+      known.if-l_sec-best.branch,
+      known.if-l_card-best.branch,
+      known.if-l_email-best.branch,
+      known.if-l_ssn-best.branch,
+      known.if-l_ip-best.branch
+    )
+
+pub detect_at-returns-clause-bound {𝓁} : detect_at-returns-clause-bound-goal {𝓁}
+detect_at-returns-clause-bound known =
+    let prev = known.args.prev in
+    let buf = known.args.buf.now in
+    let pos = known.args.pos in
+    let ple = known.requires in
+    let h1 = le_of_props pos (length buf) _ ple (λ h. ((match_secret_props prev buf pos).1 h).0) in
+    let h2 = le_of_props pos (length buf) _ ple (λ h. ((match_card_props prev buf pos).1 h).0) in
+    let h3 = le_of_props pos (length buf) _ ple (λ h. ((match_email_props prev buf pos).1 h).0) in
+    let h4 = le_of_props pos (length buf) _ ple (λ h. ((match_ssn_props prev buf pos).1 h).0) in
+    let h5 = le_of_props pos (length buf) _ ple (λ h. ((match_ipv4_props prev buf pos).1 h).0) in
+    grind only (
+      ple, h1, h2, h3, h4, h5,
+      known.match_secret-l_sec.ensures.value,
+      known.match_card-l_card.ensures.value,
+      known.match_email-l_email.ensures.value,
+      known.match_ssn-l_ssn.ensures.value,
+      known.match_ipv4-l_ip.ensures.value,
+      known.if-l_sec-best.branch,
+      known.if-l_card-best.branch,
+      known.if-l_email-best.branch,
+      known.if-l_ssn-best.branch,
+      known.if-l_ip-best.branch
+    )

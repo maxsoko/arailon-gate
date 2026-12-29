@@ -1,0 +1,65 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from RattleGenerated.Prelude use false, length, ℕ, ◌-◌, ◌<◌, ◌≡◌, ◌≤◌
+from Rattle.simd_scan.crate.given use
+    simd_find_next_json_delim-given, simd_find_next_json_stop-given, simd_find_next_trigger-given,
+    simd_find_non_ascii-given
+from Rattle.simd_scan.specs use is_json_delim_byte, is_json_stop_byte, is_non_ascii, is_trigger_byte
+from native.List use get_or
+
+abbrev pub simd_find_next_trigger {𝓁} : simd_find_next_trigger-given {𝓁, _}
+simd_find_next_trigger = record {
+  vec = λ now.
+    (now.start ≤ now.i)
+    × (now.i ≤ length now.buf.now)
+    × ((k : ℕ) → now.start ≤ k → k < now.i → is_trigger_byte (get_or now.buf.now k 0) ≡ false);
+  vec-measure = λ now. length now.buf - now.i;
+  tail = λ now.
+    (now.start ≤ now.i)
+    × (now.i ≤ length now.buf.now)
+    × ((k : ℕ) → now.start ≤ k → k < now.i → is_trigger_byte (get_or now.buf.now k 0) ≡ false);
+  tail-measure = λ now. length now.buf - now.i;
+}
+
+abbrev pub simd_find_next_json_stop {𝓁} : simd_find_next_json_stop-given {𝓁, _}
+simd_find_next_json_stop = record {
+  vec = λ now.
+    (now.start ≤ now.i)
+    × (now.i ≤ length now.buf.now)
+    × ((k : ℕ) → now.start ≤ k → k < now.i → is_json_stop_byte (get_or now.buf.now k 0) ≡ false);
+  vec-measure = λ now. length now.buf - now.i;
+  tail = λ now.
+    (now.start ≤ now.i)
+    × (now.i ≤ length now.buf.now)
+    × ((k : ℕ) → now.start ≤ k → k < now.i → is_json_stop_byte (get_or now.buf.now k 0) ≡ false);
+  tail-measure = λ now. length now.buf - now.i;
+}
+
+abbrev pub simd_find_next_json_delim {𝓁} : simd_find_next_json_delim-given {𝓁, _}
+simd_find_next_json_delim = record {
+  vec = λ now.
+    (now.start ≤ now.i)
+    × (now.i ≤ length now.buf.now)
+    × ((k : ℕ) → now.start ≤ k → k < now.i → is_json_delim_byte (get_or now.buf.now k 0) ≡ false);
+  vec-measure = λ now. length now.buf - now.i;
+  tail = λ now.
+    (now.start ≤ now.i)
+    × (now.i ≤ length now.buf.now)
+    × ((k : ℕ) → now.start ≤ k → k < now.i → is_json_delim_byte (get_or now.buf.now k 0) ≡ false);
+  tail-measure = λ now. length now.buf - now.i;
+}
+
+abbrev pub simd_find_non_ascii {𝓁} : simd_find_non_ascii-given {𝓁, _}
+simd_find_non_ascii = record {
+  vec = λ now.
+    (now.start ≤ now.i)
+    × (now.i ≤ length now.buf.now)
+    × ((k : ℕ) → now.start ≤ k → k < now.i → is_non_ascii (get_or now.buf.now k 0) ≡ false);
+  vec-measure = λ now. length now.buf - now.i;
+  tail = λ now.
+    (now.start ≤ now.i)
+    × (now.i ≤ length now.buf.now)
+    × ((k : ℕ) → now.start ≤ k → k < now.i → is_non_ascii (get_or now.buf.now k 0) ≡ false);
+  tail-measure = λ now. length now.buf - now.i;
+}

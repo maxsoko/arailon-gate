@@ -1,0 +1,109 @@
+==========================================================================
+ARAILON GATE — FORMAL VERIFICATION LOG (Rattle + AnTT)
+==========================================================================
+Timestamp (UTC): 2026-12-23T06:59:36Z
+Host: Linux omarchy 7.1.8-arch1-3 #1 SMP PREEMPT_DYNAMIC Tue, 11 Aug 2026 09:16:08 +0000 x86_64 GNU/Linux
+CPU: Intel(R) Core(TM) i7-6700HQ CPU @ 2.60GHz
+CPU Flags (SIMD): avx avx2 bmi1 bmi2 sse4_2 
+Container Image: dmitriiz/rattle@sha256:5d91e2df0739b9cf20e796fa23d7b18a548431472e8bbff7022b156f0b732471
+Bazel Version: bazel 9.3.1
+
+--------------------------------------------------------------------------
+1. FULL BAZEL VERIFICATION BUILD (CONTRACTS + THEOREMS + TYPING + VERDICT)
+--------------------------------------------------------------------------
+$ bazel build //crates/detectors:detectors //crates/simd_scan:simd_scan //crates/sanitizer:sanitizer //crates/cli:arailon_gate
+
+INFO: Invocation ID: 5d85b7d9-7b2d-4283-ae2b-bedcda14888d
+Computing main repo mapping: 
+Loading: 
+Loading: 0 packages loaded
+Analyzing: 4 targets (0 packages loaded, 0 targets configured)
+Analyzing: 4 targets (0 packages loaded, 0 targets configured)
+
+INFO: Analyzed 4 targets (0 packages loaded, 0 targets configured).
+[2 / 18] Checking the contracts of //crates/detectors:detectors; 1s disk-cache, processwrapper-sandbox
+INFO: Found 4 targets...
+INFO: Elapsed time: 8.249s, Critical Path: 8.04s
+INFO: 3 processes: 11 action cache hit, 1 internal, 2 processwrapper-sandbox.
+INFO: Build completed successfully, 3 total actions
+
+Bazel exit code: 0
+
+--------------------------------------------------------------------------
+2. ZERO-AXIOM / ZERO-SORRY / ZERO-HOLE AUDIT
+--------------------------------------------------------------------------
+Checking crates/ for sorry, axiom, unproved, proved = False:
+PASS: 0 occurrences of sorry / axiom / unproved / proved = False across all crates/
+
+Checking bazel-bin/crates/ for any generated .axioms files (foreign/AnTT axioms):
+PASS: 0 .axioms files emitted (zero FFI axioms, zero AnTT axioms)
+
+--------------------------------------------------------------------------
+3. VERIFIED ARTIFACTS & BINARY PROVENANCE
+--------------------------------------------------------------------------
+-rwxr-xr-x 1 1000 1000 152K Dec 23 06:59 /workspace/bin/arailon-gate
+-r-xr-xr-x 1 root root 2.8M Dec 23 06:55 bazel-bin/crates/cli/arailon_gate.theorem
+-r-xr-xr-x 1 root root 152K Dec 23 06:56 bazel-bin/crates/cli/arailon_gate.verdict
+-r-xr-xr-x 1 root root 1.7M Dec 23 06:59 bazel-bin/crates/detectors/detectors.contracts
+-r-xr-xr-x 1 root root 4.0M Dec 23 06:48 bazel-bin/crates/detectors/detectors.theorem
+-r-xr-xr-x 1 root root 4.3M Dec 23 06:48 bazel-bin/crates/detectors/detectors.typing
+-r-xr-xr-x 1 root root 1.8M Dec 23 06:54 bazel-bin/crates/sanitizer/sanitizer.contracts
+-r-xr-xr-x 1 root root 4.2M Dec 23 06:56 bazel-bin/crates/sanitizer/sanitizer.theorem
+-r-xr-xr-x 1 root root 4.6M Dec 23 06:56 bazel-bin/crates/sanitizer/sanitizer.typing
+-r-xr-xr-x 1 root root 980K Dec 23 06:50 bazel-bin/crates/simd_scan/simd_scan.contracts
+-r-xr-xr-x 1 root root 3.1M Dec 23 06:50 bazel-bin/crates/simd_scan/simd_scan.theorem
+-r-xr-xr-x 1 root root 3.4M Dec 23 06:50 bazel-bin/crates/simd_scan/simd_scan.typing
+
+e85b59a237dfbd88fa7850b796d7a4caedeafd1efafc0491f6ecf544f13dd94b  bazel-bin/crates/detectors/detectors.contracts
+a88842e176e441a02e53554a968806dbc25d72bc1a6bda5d137871f1377ed9ae  bazel-bin/crates/detectors/detectors.theorem
+09a94f0ffb1dd54b3813750a6bdf9e26a803b5bdfc9804e6c71e124291bec3a0  bazel-bin/crates/detectors/detectors.typing
+a8782b2f0ad38cad2f9981b7dcf46fcecca4742a751f63c55d67049277a4ce8e  bazel-bin/crates/simd_scan/simd_scan.contracts
+c3228b768f4ed1f01c1063585240b1a45bc6c32818f990b269ba282132d74d68  bazel-bin/crates/simd_scan/simd_scan.theorem
+2509a46cdad59dbaf81b47519d08ace20c879484a7d75fc7b54e8f86e19afa94  bazel-bin/crates/simd_scan/simd_scan.typing
+ef218d13083112a7683a2579058fcadcc9e1d309a9d3a3370086f15c0ee15274  bazel-bin/crates/sanitizer/sanitizer.contracts
+e2e108b58816492cc141b9112551d33fcb3f040a9e2cd74c8d89c5b3528a247c  bazel-bin/crates/sanitizer/sanitizer.theorem
+0aa2e7290a6553d9f320c8746d7ed481e1801ada6cf14fb206c83b3fd1249131  bazel-bin/crates/sanitizer/sanitizer.typing
+01571ba7c2417d7cc9798ee36ce8d3d188cdeaa52320b6a30fdb04778a752826  bazel-bin/crates/cli/arailon_gate.theorem
+4ff56a07b0ef90fbff92d76f1d5e2a4260c258e005e065f5d50c0395d4907e5e  bazel-bin/crates/cli/arailon_gate.verdict
+4ff56a07b0ef90fbff92d76f1d5e2a4260c258e005e065f5d50c0395d4907e5e  /workspace/bin/arailon-gate
+
+Binary inspection:
+-rwxr-xr-x 1 anon anon 152K Dec 23 01:59 /home/anon/code/arailon-gate/bin/arailon-gate
+/home/anon/code/arailon-gate/bin/arailon-gate: ELF 64-bit LSB pie executable, x86-64, version 1 (SYSV), static-pie linked, BuildID[xxHash]=651e6f886d79f982, not stripped
+	statically linked
+
+AVX2 vector instructions verified in compiled binary (objdump -d):
+  Total 256-bit ymm instructions: 532
+    6c9a:	c5 fd d7 c8          	vpmovmskb %ymm0,%ecx
+    6cd3:	c5 fd d7 c8          	vpmovmskb %ymm0,%ecx
+    6d07:	c5 fd d7 c8          	vpmovmskb %ymm0,%ecx
+    fc25:	c4 c1 7d 74 d2       	vpcmpeqb %ymm10,%ymm0,%ymm2
+    fc2a:	c4 c1 7d 74 c9       	vpcmpeqb %ymm9,%ymm0,%ymm1
+    fc33:	c4 c1 7d 74 c8       	vpcmpeqb %ymm8,%ymm0,%ymm1
+    fc3c:	c5 fd 74 cf          	vpcmpeqb %ymm7,%ymm0,%ymm1
+    fc44:	c5 fd 74 c6          	vpcmpeqb %ymm6,%ymm0,%ymm0
+    fc50:	c5 7d d7 d0          	vpmovmskb %ymm0,%r10d
+   1268b:	c5 7d d7 c0          	vpmovmskb %ymm0,%r8d
+   14adf:	c5 fd de ce          	vpmaxub %ymm6,%ymm0,%ymm1
+   14ae3:	c5 f5 74 c8          	vpcmpeqb %ymm0,%ymm1,%ymm1
+   14aeb:	c4 c1 7d 74 d7       	vpcmpeqb %ymm15,%ymm0,%ymm2
+   14af0:	c4 c1 7d 74 ce       	vpcmpeqb %ymm14,%ymm0,%ymm1
+   14b02:	c4 c1 7d 74 d5       	vpcmpeqb %ymm13,%ymm0,%ymm2
+   14b07:	c4 c1 7d 74 cc       	vpcmpeqb %ymm12,%ymm0,%ymm1
+   14b10:	c4 c1 7d 74 cb       	vpcmpeqb %ymm11,%ymm0,%ymm1
+   14b19:	c4 c1 7d 74 ca       	vpcmpeqb %ymm10,%ymm0,%ymm1
+   14b22:	c4 c1 7d 74 c0       	vpcmpeqb %ymm8,%ymm0,%ymm0
+   14b37:	c5 fd d7 c0          	vpmovmskb %ymm0,%eax
+
+--------------------------------------------------------------------------
+4. ADVERSARIAL & EXHAUSTIVE CHUNK-BOUNDARY TEST SUITE
+--------------------------------------------------------------------------
+[PASS] 12 core detector + JSON preservation + UTF-8 tests (scalar & AVX2 SIMD identical)
+[PASS] 15 malformed JSONL & invalid UTF-8 quarantine tests (scalar & AVX2 SIMD)
+[PASS] Exhaustive span chunk-boundary sweep across ALL 257 chunk sizes (1..=257) byte-identical!
+[PASS] JSONL streaming chunk-boundary equivalence & file CLI (--in/--out/--receipt) verified!
+ALL ADVERSARIAL TESTS PASSED!
+
+==========================================================================
+VERIFICATION COMPLETE: ALL PROOFS, VERDICT, AND TESTS PASSED (EXIT 0)
+==========================================================================

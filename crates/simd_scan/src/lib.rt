@@ -1,0 +1,203 @@
+#![targets("x86_64-linux")]
+#![total]
+
+use core::simd::prelude::*;
+use detectors::is_trigger_byte;
+
+ghost { from native.List use get_or };
+
+#[inline]
+#[total]
+pub fn is_json_stop_byte(b: u8) -> bool
+    ensures { result ≡ specs.is_json_stop_byte b }
+{
+    b < 32 || b >= 128 || b == 34 || b == 92 || is_trigger_byte(b)
+}
+
+#[inline]
+#[total]
+pub fn is_json_delim_byte(b: u8) -> bool
+    ensures { result ≡ specs.is_json_delim_byte b }
+{
+    b < 32 || b == 34 || b == 92
+}
+
+#[inline]
+#[total]
+pub fn simd_first_trigger_32(buf: &[u8], pos: usize) -> Option<usize>
+    requires { pos + 32 ≤ length buf.now }
+    ensures {
+        elim result [
+          | None ↦ (i : ℕ) → i < 32 → specs.is_trigger_byte (get_or buf.now (pos + i) 0) ≡ false
+          | Some idx ↦
+              (idx < 32)
+              × ((i : ℕ) → i < idx → specs.is_trigger_byte (get_or buf.now (pos + i) 0) ≡ false)
+              × (specs.is_trigger_byte (get_or buf.now (pos + idx) 0) ≡ true)
+        ]
+    }
+{
+    let v = u8x32::from_slice(&buf[pos..]);
+    let digits = v.simd_ge(u8x32::splat(48)) & v.simd_le(u8x32::splat(57));
+    let specials = v.simd_eq(u8x32::splat(64))
+        | v.simd_eq(u8x32::splat(45))
+        | v.simd_eq(u8x32::splat(95))
+        | v.simd_eq(u8x32::splat(75))
+        | v.simd_eq(u8x32::splat(74));
+    (digits | specials).first_set()
+}
+
+#[total]
+pub fn simd_find_next_trigger(buf: &[u8], start: usize) -> usize
+    requires { start ≤ length buf.now }
+    ensures bounds { start ≤ result × result ≤ length buf.now }
+    ensures clean { (k : ℕ) → start ≤ k → k < result → specs.is_trigger_byte (get_or buf.now k 0) ≡ false }
+    ensures hit { result < length buf.now → specs.is_trigger_byte (get_or buf.now result 0) ≡ true }
+{
+    let mut i = start;
+    'vec: while buf.len() - i >= 32 {
+        if let Some(off) = simd_first_trigger_32(buf, i) {
+            return i + off;
+        }
+        i += 32;
+    }
+    'tail: while i < buf.len() {
+        if is_trigger_byte(buf[i]) {
+            return i;
+        }
+        i += 1;
+    }
+    i
+}
+
+#[inline]
+#[total]
+pub fn simd_first_json_stop_32(buf: &[u8], pos: usize) -> Option<usize>
+    requires { pos + 32 ≤ length buf.now }
+    ensures {
+        elim result [
+          | None ↦ (i : ℕ) → i < 32 → specs.is_json_stop_byte (get_or buf.now (pos + i) 0) ≡ false
+          | Some idx ↦
+              (idx < 32)
+              × ((i : ℕ) → i < idx → specs.is_json_stop_byte (get_or buf.now (pos + i) 0) ≡ false)
+              × (specs.is_json_stop_byte (get_or buf.now (pos + idx) 0) ≡ true)
+        ]
+    }
+{
+    let v = u8x32::from_slice(&buf[pos..]);
+    let non_ascii_or_ctrl = v.simd_lt(u8x32::splat(32)) | v.simd_ge(u8x32::splat(128));
+    let json_struct = v.simd_eq(u8x32::splat(34)) | v.simd_eq(u8x32::splat(92));
+    let digits = v.simd_ge(u8x32::splat(48)) & v.simd_le(u8x32::splat(57));
+    let specials = v.simd_eq(u8x32::splat(64))
+        | v.simd_eq(u8x32::splat(45))
+        | v.simd_eq(u8x32::splat(95))
+        | v.simd_eq(u8x32::splat(75))
+        | v.simd_eq(u8x32::splat(74));
+    (non_ascii_or_ctrl | json_struct | digits | specials).first_set()
+}
+
+#[total]
+pub fn simd_find_next_json_stop(buf: &[u8], start: usize) -> usize
+    requires { start ≤ length buf.now }
+    ensures bounds { start ≤ result × result ≤ length buf.now }
+    ensures clean { (k : ℕ) → start ≤ k → k < result → specs.is_json_stop_byte (get_or buf.now k 0) ≡ false }
+    ensures hit { result < length buf.now → specs.is_json_stop_byte (get_or buf.now result 0) ≡ true }
+{
+    let mut i = start;
+    'vec: while buf.len() - i >= 32 {
+        if let Some(off) = simd_first_json_stop_32(buf, i) {
+            return i + off;
+        }
+        i += 32;
+    }
+    'tail: while i < buf.len() {
+        if is_json_stop_byte(buf[i]) {
+            return i;
+        }
+        i += 1;
+    }
+    i
+}
+
+#[inline]
+#[total]
+pub fn simd_first_json_delim_32(buf: &[u8], pos: usize) -> Option<usize>
+    requires { pos + 32 ≤ length buf.now }
+    ensures {
+        elim result [
+          | None ↦ (i : ℕ) → i < 32 → specs.is_json_delim_byte (get_or buf.now (pos + i) 0) ≡ false
+          | Some idx ↦
+              (idx < 32)
+              × ((i : ℕ) → i < idx → specs.is_json_delim_byte (get_or buf.now (pos + i) 0) ≡ false)
+              × (specs.is_json_delim_byte (get_or buf.now (pos + idx) 0) ≡ true)
+        ]
+    }
+{
+    let v = u8x32::from_slice(&buf[pos..]);
+    let ctrl_or_quote = v.simd_lt(u8x32::splat(32)) | v.simd_eq(u8x32::splat(34));
+    let all = ctrl_or_quote | v.simd_eq(u8x32::splat(92));
+    all.first_set()
+}
+
+#[total]
+pub fn simd_find_next_json_delim(buf: &[u8], start: usize) -> usize
+    requires { start ≤ length buf.now }
+    ensures bounds { start ≤ result × result ≤ length buf.now }
+    ensures clean { (k : ℕ) → start ≤ k → k < result → specs.is_json_delim_byte (get_or buf.now k 0) ≡ false }
+    ensures hit { result < length buf.now → specs.is_json_delim_byte (get_or buf.now result 0) ≡ true }
+{
+    let mut i = start;
+    'vec: while buf.len() - i >= 32 {
+        if let Some(off) = simd_first_json_delim_32(buf, i) {
+            return i + off;
+        }
+        i += 32;
+    }
+    'tail: while i < buf.len() {
+        if is_json_delim_byte(buf[i]) {
+            return i;
+        }
+        i += 1;
+    }
+    i
+}
+
+#[inline]
+#[total]
+pub fn simd_first_non_ascii_32(buf: &[u8], pos: usize) -> Option<usize>
+    requires { pos + 32 ≤ length buf.now }
+    ensures {
+        elim result [
+          | None ↦ (i : ℕ) → i < 32 → specs.is_non_ascii (get_or buf.now (pos + i) 0) ≡ false
+          | Some idx ↦
+              (idx < 32)
+              × ((i : ℕ) → i < idx → specs.is_non_ascii (get_or buf.now (pos + i) 0) ≡ false)
+              × (specs.is_non_ascii (get_or buf.now (pos + idx) 0) ≡ true)
+        ]
+    }
+{
+    let v = u8x32::from_slice(&buf[pos..]);
+    v.simd_ge(u8x32::splat(128)).first_set()
+}
+
+#[total]
+pub fn simd_find_non_ascii(buf: &[u8], start: usize) -> usize
+    requires { start ≤ length buf.now }
+    ensures bounds { start ≤ result × result ≤ length buf.now }
+    ensures clean { (k : ℕ) → start ≤ k → k < result → specs.is_non_ascii (get_or buf.now k 0) ≡ false }
+    ensures hit { result < length buf.now → specs.is_non_ascii (get_or buf.now result 0) ≡ true }
+{
+    let mut i = start;
+    'vec: while buf.len() - i >= 32 {
+        if let Some(off) = simd_first_non_ascii_32(buf, i) {
+            return i + off;
+        }
+        i += 32;
+    }
+    'tail: while i < buf.len() {
+        if buf[i] >= 128 {
+            return i;
+        }
+        i += 1;
+    }
+    i
+}

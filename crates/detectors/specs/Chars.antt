@@ -1,0 +1,100 @@
+-- Arailon Gate: formally verified character classes and detector constants
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from native.Bool use eqb, leb, ltb
+from native.List use get_or, length
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+
+abbrev pub MAX_TOKEN_LEN : ℕ
+MAX_TOKEN_LEN = 2048
+
+abbrev pub OVERLAP_WINDOW : ℕ
+OVERLAP_WINDOW = 2049
+
+abbrev pub TRIGGER_LOOKAHEAD : ℕ
+TRIGGER_LOOKAHEAD = 64
+
+abbrev pub is_digit : ℕ → Bool
+is_digit b = leb 48 b && leb b 57
+
+abbrev pub is_upper : ℕ → Bool
+is_upper b = leb 65 b && leb b 90
+
+abbrev pub is_lower : ℕ → Bool
+is_lower b = leb 97 b && leb b 122
+
+abbrev pub is_alpha : ℕ → Bool
+is_alpha b = is_upper b || is_lower b
+
+abbrev pub is_alnum : ℕ → Bool
+is_alnum b = is_digit b || is_alpha b
+
+abbrev pub is_upper_or_digit : ℕ → Bool
+is_upper_or_digit b = is_upper b || is_digit b
+
+abbrev pub is_email_local : ℕ → Bool
+is_email_local b =
+  is_alnum b || eqb b 46 || eqb b 95 || eqb b 37 || eqb b 43 || eqb b 45
+
+abbrev pub is_email_domain : ℕ → Bool
+is_email_domain b = is_alnum b || eqb b 45
+
+abbrev pub is_secret_char : ℕ → Bool
+is_secret_char b = is_alnum b || eqb b 95 || eqb b 45
+
+abbrev pub is_trigger_byte : ℕ → Bool
+is_trigger_byte b =
+  is_digit b || eqb b 64 || eqb b 45 || eqb b 95 || eqb b 75 || eqb b 74
+
+abbrev pub left_ok : ℕ → Bool
+left_ok prev = not (is_alnum prev)
+
+abbrev pub right_ok : List ℕ → ℕ → Bool
+right_ok buf end = not (is_alnum (get_or buf end 0))
+
+-- Match kind codes: 0 = NoMatch, 1 = Secret, 2 = Card, 3 = Email, 4 = Ssn, 5 = Ip
+abbrev pub KIND_NONE : ℕ
+KIND_NONE = 0
+
+abbrev pub KIND_SECRET : ℕ
+KIND_SECRET = 1
+
+abbrev pub KIND_CARD : ℕ
+KIND_CARD = 2
+
+abbrev pub KIND_EMAIL : ℕ
+KIND_EMAIL = 3
+
+abbrev pub KIND_SSN : ℕ
+KIND_SSN = 4
+
+abbrev pub KIND_IP : ℕ
+KIND_IP = 5
+
+-- [REDACTED_SECRET]
+abbrev pub tag_secret : List ℕ
+tag_secret = [ 91, 82, 69, 68, 65, 67, 84, 69, 68, 95, 83, 69, 67, 82, 69, 84, 93 ]
+
+-- [REDACTED_CARD]
+abbrev pub tag_card : List ℕ
+tag_card = [ 91, 82, 69, 68, 65, 67, 84, 69, 68, 95, 67, 65, 82, 68, 93 ]
+
+-- [REDACTED_EMAIL]
+abbrev pub tag_email : List ℕ
+tag_email = [ 91, 82, 69, 68, 65, 67, 84, 69, 68, 95, 69, 77, 65, 73, 76, 93 ]
+
+-- [REDACTED_SSN]
+abbrev pub tag_ssn : List ℕ
+tag_ssn = [ 91, 82, 69, 68, 65, 67, 84, 69, 68, 95, 83, 83, 78, 93 ]
+
+-- [REDACTED_IP]
+abbrev pub tag_ip : List ℕ
+tag_ip = [ 91, 82, 69, 68, 65, 67, 84, 69, 68, 95, 73, 80, 93 ]
+
+abbrev pub tag_of : ℕ → List ℕ
+tag_of k =
+  cond (eqb k 1) tag_secret
+    (cond (eqb k 2) tag_card
+      (cond (eqb k 3) tag_email
+        (cond (eqb k 4) tag_ssn
+          (cond (eqb k 5) tag_ip []))))

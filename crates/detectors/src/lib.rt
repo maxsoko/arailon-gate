@@ -1,0 +1,52 @@
+#![targets("x86_64-linux")]
+#![total]
+
+pub mod card;
+pub mod chars;
+pub mod email;
+pub mod ipv4;
+pub mod secret;
+pub mod ssn;
+
+pub use chars::{
+    KIND_CARD, KIND_EMAIL, KIND_IP, KIND_NONE, KIND_SECRET, KIND_SSN, MAX_TOKEN_LEN,
+    OVERLAP_WINDOW, TRIGGER_LOOKAHEAD, is_alnum, is_digit, is_trigger_byte, left_ok,
+    redaction_tag, right_ok,
+};
+
+#[total]
+pub fn detect_at(prev: u8, buf: &[u8], pos: usize) -> (u8, usize)
+    requires { pos ≤ length buf.now }
+    ensures val { result ≡ specs.detect_at prev buf.now pos }
+    ensures bound { pos + result.1 ≤ length buf.now }
+{
+    let l_sec = secret::match_secret(prev, buf, pos);
+    let l_card = card::match_card(prev, buf, pos);
+    let l_email = email::match_email(prev, buf, pos);
+    let l_ssn = ssn::match_ssn(prev, buf, pos);
+    let l_ip = ipv4::match_ipv4(prev, buf, pos);
+
+    let mut kind = KIND_NONE;
+    let mut best: usize = 0;
+    if l_sec > best {
+        kind = KIND_SECRET;
+        best = l_sec;
+    }
+    if l_card > best {
+        kind = KIND_CARD;
+        best = l_card;
+    }
+    if l_email > best {
+        kind = KIND_EMAIL;
+        best = l_email;
+    }
+    if l_ssn > best {
+        kind = KIND_SSN;
+        best = l_ssn;
+    }
+    if l_ip > best {
+        kind = KIND_IP;
+        best = l_ip;
+    }
+    (kind, best)
+}

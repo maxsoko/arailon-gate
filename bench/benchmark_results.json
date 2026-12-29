@@ -1,0 +1,101 @@
+{
+  "bytes": 104857732,
+  "mib": 100.00012588500977,
+  "results": [
+    {
+      "label": "Pure Rattle AVX2 SIMD (verified, O3)",
+      "median_s": 0.5909605380147696,
+      "mib_s": 169.21624956709127,
+      "runs_s": [
+        0.5983505269978195,
+        0.5909605380147696,
+        0.587518772110343
+      ],
+      "receipt": {
+        "status": "QUARANTINE",
+        "total_bytes": 104857732,
+        "total_records": 213961,
+        "passed_records": 213869,
+        "quarantined_records": 92,
+        "redactions": {
+          "secret": 2197,
+          "card": 2066,
+          "email": 2129,
+          "ssn": 2214,
+          "ip": 2095
+        }
+      }
+    },
+    {
+      "label": "Pure Rattle Scalar (verified, O3)",
+      "median_s": 1.2626095649320632,
+      "mib_s": 79.2011471023431,
+      "runs_s": [
+        1.289061354007572,
+        1.2626095649320632,
+        1.2441535650286824
+      ],
+      "receipt": {
+        "status": "QUARANTINE",
+        "total_bytes": 104857732,
+        "total_records": 213961,
+        "passed_records": 213869,
+        "quarantined_records": 92,
+        "redactions": {
+          "secret": 2197,
+          "card": 2066,
+          "email": 2129,
+          "ssn": 2214,
+          "ip": 2095
+        }
+      }
+    },
+    {
+      "label": "Rust regex + serde_json (unverified, --release)",
+      "median_s": 3.21101898397319,
+      "mib_s": 31.14280120551436,
+      "runs_s": [
+        3.482880953932181,
+        3.21101898397319,
+        3.2059107539243996
+      ],
+      "receipt": {
+        "status": "QUARANTINE",
+        "total_bytes": 104857732,
+        "total_records": 213961,
+        "passed_records": 213869,
+        "quarantined_records": 92,
+        "redactions": {
+          "secret": 2197,
+          "card": 2066,
+          "email": 2129,
+          "ssn": 2214,
+          "ip": 2095
+        }
+      }
+    },
+    {
+      "label": "Python 3 re + json (unverified)",
+      "median_s": 22.471174783539027,
+      "mib_s": 4.45015122032087,
+      "runs_s": [
+        23.49672474898398,
+        21.445624818094075
+      ],
+      "receipt": {
+        "status": "QUARANTINE",
+        "total_bytes": 104857732,
+        "total_records": 213961,
+        "passed_records": 213869,
+        "quarantined_records": 92,
+        "redactions": {
+          "secret": 2197,
+          "card": 2066,
+          "email": 2129,
+          "ssn": 2214,
+          "ip": 2095
+        }
+      }
+    }
+  ]
+}

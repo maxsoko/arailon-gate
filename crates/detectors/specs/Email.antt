@@ -1,0 +1,56 @@
+from Prim.Native.Nat use min, suc, zero, ℕ, ◌+◌, ◌-◌
+from Rattle.detectors.specs.Chars use
+    MAX_TOKEN_LEN, is_alnum, is_alpha, is_email_domain, is_email_local, left_ok, right_ok
+from native.Bool use eqb, leb, ltb
+from native.List use get_or, length
+from std.Bool use Bool, cond, false, not, true, ◌&&◌
+from std.List use List
+
+abbrev pub email_local_go : (fuel : ℕ) (buf : List ℕ) (i : ℕ) → ℕ
+email_local_go zero _ i = i
+email_local_go (suc k) buf i =
+  cond (is_email_local (get_or buf i 0)) (email_local_go k buf (i + 1)) i
+
+abbrev pub email_domain_go :
+    (fuel : ℕ) (buf : List ℕ) (i labels cur_len : ℕ) (cur_alpha last_alnum : Bool) (best : ℕ) → ℕ
+email_domain_go zero _ _ _ _ _ _ best = best
+email_domain_go (suc k) buf i labels cur_len cur_alpha last_alnum best =
+  let b = get_or buf i 0 in
+  cond (is_email_domain b)
+    (cond (eqb cur_len 0 && not (is_alnum b)) best
+      (let cur_len2 = cur_len + 1 in
+       let cur_alpha2 = cur_alpha && is_alpha b in
+       let last_alnum2 = is_alnum b in
+       let i2 = i + 1 in
+       let valid_end =
+         leb 1 labels
+         && leb 2 cur_len2
+         && cur_alpha2
+         && right_ok buf i2
+         && not (eqb (get_or buf i2 0) 64)
+       in
+       let best2 = cond valid_end i2 best in
+       email_domain_go k buf i2 labels cur_len2 cur_alpha2 last_alnum2 best2))
+    (cond (eqb b 46 && ltb 0 cur_len && last_alnum)
+      (email_domain_go k buf (i + 1) (labels + 1) 0 true false best)
+      best)
+
+abbrev pub match_email : (prev : ℕ) (buf : List ℕ) (pos : ℕ) → ℕ
+match_email prev buf pos =
+  cond
+    (left_ok prev
+     && ltb pos (length buf)
+     && is_alnum (get_or buf pos 0))
+    (let local_lim = min (length buf) (pos + 64) in
+     let at_pos = email_local_go (local_lim - pos) buf pos in
+     cond
+       (ltb pos at_pos
+        && ltb at_pos (length buf)
+        && eqb (get_or buf at_pos 0) 64
+        && is_alnum (get_or buf (at_pos - 1) 0))
+       (let d0 = at_pos + 1 in
+        let dom_lim = min (length buf) (pos + MAX_TOKEN_LEN) in
+        let end = email_domain_go (dom_lim - d0) buf d0 0 0 true false 0 in
+        cond (ltb pos end) (end - pos) 0)
+       0)
+    0

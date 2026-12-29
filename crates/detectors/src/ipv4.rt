@@ -1,0 +1,60 @@
+use crate::chars::{is_digit, left_ok, right_ok};
+
+#[total]
+pub fn parse_octet(buf: &[u8], pos: usize) -> usize
+    requires { pos ≤ length buf.now }
+    ensures { result ≡ specs.parse_octet buf.now pos }
+{
+    if pos >= buf.len() || !is_digit(buf[pos]) {
+        return 0;
+    }
+    let d0 = (buf[pos] - 48) as usize;
+    if d0 == 0 {
+        return 1;
+    }
+    if buf.len() - pos < 2 || !is_digit(buf[pos + 1]) {
+        return 1;
+    }
+    let d1 = (buf[pos + 1] - 48) as usize;
+    if buf.len() - pos < 3 || !is_digit(buf[pos + 2]) {
+        return 2;
+    }
+    let d2 = (buf[pos + 2] - 48) as usize;
+    let val = d0 * 100 + d1 * 10 + d2;
+    if val <= 255 { 3 } else { 0 }
+}
+
+#[total]
+pub fn match_ipv4(prev: u8, buf: &[u8], pos: usize) -> usize
+    requires { pos ≤ length buf.now }
+    ensures { result ≡ specs.match_ipv4 prev buf.now pos }
+{
+    if !left_ok(prev) {
+        return 0;
+    }
+    let l1 = parse_octet(buf, pos);
+    if l1 == 0 || pos + l1 >= buf.len() || buf[pos + l1] != 46 {
+        return 0;
+    }
+    let p2 = pos + l1 + 1;
+    let l2 = parse_octet(buf, p2);
+    if l2 == 0 || p2 + l2 >= buf.len() || buf[p2 + l2] != 46 {
+        return 0;
+    }
+    let p3 = p2 + l2 + 1;
+    let l3 = parse_octet(buf, p3);
+    if l3 == 0 || p3 + l3 >= buf.len() || buf[p3 + l3] != 46 {
+        return 0;
+    }
+    let p4 = p3 + l3 + 1;
+    let l4 = parse_octet(buf, p4);
+    if l4 == 0 {
+        return 0;
+    }
+    let end = p4 + l4;
+    if right_ok(buf, end) {
+        end - pos
+    } else {
+        0
+    }
+}

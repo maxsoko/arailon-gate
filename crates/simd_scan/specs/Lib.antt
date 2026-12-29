@@ -1,0 +1,19 @@
+from Prim.Native.Nat use ℕ
+pub from Rattle.detectors.specs.Chars use is_trigger_byte
+from native.Bool use eqb, leb, ltb
+from std.Bool use Bool, not, ◌&&◌, ◌||◌
+
+abbrev pub is_clean_json_ascii : ℕ → Bool
+is_clean_json_ascii b =
+  leb 32 b && ltb b 128 && not (eqb b 34) && not (eqb b 92) && not (is_trigger_byte b)
+
+abbrev pub is_json_stop_byte : ℕ → Bool
+is_json_stop_byte b =
+  ltb b 32 || leb 128 b || eqb b 34 || eqb b 92 || is_trigger_byte b
+
+abbrev pub is_json_delim_byte : ℕ → Bool
+is_json_delim_byte b =
+  ltb b 32 || eqb b 34 || eqb b 92
+
+abbrev pub is_non_ascii : ℕ → Bool
+is_non_ascii b = leb 128 b

@@ -1,0 +1,10 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+rattle_library(
+    name = "simd_scan",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//crates/detectors",
+        "@rattle//library/std",
+    ],
+)

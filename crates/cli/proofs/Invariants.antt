@@ -1,0 +1,36 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from RattleGenerated.Prelude use length, ltb, ℕ, ⊤, ◌+◌, ◌-◌, ◌≡◌, ◌≤◌
+from Rattle.arailon_gate.crate.given use
+    bytes_eq-given, is_valid_path_bytes-given, main-given, parse_usize-given
+from Rattle.std.specs.System.Fs.Clauses use no_claim
+
+abbrev pub bytes_eq {𝓁} : bytes_eq-given {𝓁, _}
+bytes_eq = record {
+  eq = λ now. now.i ≤ length now.a.now;
+  eq-measure = λ now. length now.a - now.i;
+}
+
+abbrev pub parse_usize {𝓁} : parse_usize-given {𝓁, _}
+parse_usize = record {
+  num = λ now. now.i ≤ length now.bytes.now;
+  num-measure = λ now. length now.bytes - now.i;
+}
+
+abbrev pub is_valid_path_bytes {𝓁} : is_valid_path_bytes-given {𝓁, _}
+is_valid_path_bytes = record {
+  nul = λ now. now.i ≤ length now.bytes.now;
+  nul-measure = λ now. length now.bytes - now.i;
+}
+
+abbrev pub main {𝓁} : main-given {𝓁, _}
+main = record {
+  File-ghosts = record { allows = no_claim };
+  loop-args = λ _. ⊤;
+  loop-in_file = λ _. ⊤;
+  loop-in_file-2 = λ now.
+    (now.gate.receipt.passed_records + now.gate.receipt.quarantined_records ≡ now.gate.receipt.total_records)
+    × (now.gate.receipt.quarantined ≡ ltb 0 now.gate.receipt.quarantined_records)
+    × (length now.gate.pending_line ≤ now.gate.max_line_bytes);
+}

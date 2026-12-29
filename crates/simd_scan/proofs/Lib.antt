@@ -1,0 +1,472 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Auto use with_elements
+from Rattle.core.specs.Lemmas.Numbers.Simd use
+    earlier_are_unset, first_is_set, get_or-zip_with, lanes, leading_unset-lt, none_set
+from Rattle.core.specs.Numbers.Simd use any, bools, both, either, leading_unset, zip_with
+from Rattle.simd_scan.crate.needs use
+    simd_find_next_json_delim-returns-in-Some-clause-clean-goal,
+    simd_find_next_json_delim-vec-preserved-goal,
+    simd_find_next_json_stop-returns-in-Some-clause-clean-goal,
+    simd_find_next_json_stop-vec-preserved-goal,
+    simd_find_next_trigger-returns-in-Some-clause-clean-goal,
+    simd_find_next_trigger-vec-preserved-goal,
+    simd_find_non_ascii-returns-in-Some-clause-clean-goal,
+    simd_find_non_ascii-vec-preserved-goal,
+    simd_first_json_delim_32-returns-goal,
+    simd_first_json_stop_32-returns-goal,
+    simd_first_non_ascii_32-returns-goal,
+    simd_first_trigger_32-returns-goal
+from Rattle.simd_scan.specs use is_json_delim_byte, is_json_stop_byte, is_non_ascii, is_trigger_byte
+from native.Bool use eqb, leb, ltb
+from native.List use
+    drop, get_or, get_or-drop, get_or-replicate, get_or-take, length, length-drop, length-replicate,
+    length-take_of_le, length-zip_with, replicate, take
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from std.List use List
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub ruleset default_tactic = (with_elements, lanes)
+
+lane_val : (buf : List ℕ) (pos i : ℕ) →
+    pos + 32 ≤ length buf →
+    i < 32 →
+    get_or (take 32 (drop pos buf)) i 0 ≡ get_or buf (pos + i) 0
+lane_val buf pos i long below =
+    get_or-take 32 (drop pos buf) i 0 below ∙ get_or-drop pos buf i 0
+
+lane_len : (buf : List ℕ) (pos : ℕ) →
+    pos + 32 ≤ length buf →
+    length (take 32 (drop pos buf)) ≡ 32
+lane_len buf pos long =
+    length-take_of_le 32 (drop pos buf) (omega only (long, length-drop pos buf))
+
+cmp_eq_lane : (v : List ℕ) (c i : ℕ) →
+    length v ≡ 32 → i < 32 →
+    get_or (zip_with eqb v (replicate {A = ℕ} 32 c)) i false ≡ eqb (get_or v i 0) c
+cmp_eq_lane v c i lv below =
+    get_or-zip_with eqb v (replicate {A = ℕ} 32 c) i 0 0 false
+      (omega only (lv, below)) (omega only (length-replicate {A = ℕ} 32 c, below))
+    ∙ ap (λ y. eqb (get_or v i 0) y) (get_or-replicate c 0 32 below)
+
+cmp_le_lane : (v : List ℕ) (c i : ℕ) →
+    length v ≡ 32 → i < 32 →
+    get_or (zip_with leb v (replicate {A = ℕ} 32 c)) i false ≡ leb (get_or v i 0) c
+cmp_le_lane v c i lv below =
+    get_or-zip_with leb v (replicate {A = ℕ} 32 c) i 0 0 false
+      (omega only (lv, below)) (omega only (length-replicate {A = ℕ} 32 c, below))
+    ∙ ap (λ y. leb (get_or v i 0) y) (get_or-replicate c 0 32 below)
+
+cmp_ge_lane : (v : List ℕ) (c i : ℕ) →
+    length v ≡ 32 → i < 32 →
+    get_or (zip_with leb (replicate {A = ℕ} 32 c) v) i false ≡ leb c (get_or v i 0)
+cmp_ge_lane v c i lv below =
+    get_or-zip_with leb (replicate {A = ℕ} 32 c) v i 0 0 false
+      (omega only (length-replicate {A = ℕ} 32 c, below)) (omega only (lv, below))
+    ∙ ap (λ x. leb x (get_or v i 0)) (get_or-replicate c 0 32 below)
+
+cmp_lt_lane : (v : List ℕ) (c i : ℕ) →
+    length v ≡ 32 → i < 32 →
+    get_or (zip_with ltb v (replicate {A = ℕ} 32 c)) i false ≡ ltb (get_or v i 0) c
+cmp_lt_lane v c i lv below =
+    get_or-zip_with ltb v (replicate {A = ℕ} 32 c) i 0 0 false
+      (omega only (lv, below)) (omega only (length-replicate {A = ℕ} 32 c, below))
+    ∙ ap (λ y. ltb (get_or v i 0) y) (get_or-replicate c 0 32 below)
+
+or_lane : (a b : List Bool) (i : ℕ) →
+    length a ≡ 32 → length b ≡ 32 → i < 32 →
+    get_or (zip_with either a b) i false ≡ (get_or a i false || get_or b i false)
+or_lane a b i la lb below =
+    get_or-zip_with either a b i false false false (omega only (la, below)) (omega only (lb, below))
+
+and_lane : (a b : List Bool) (i : ℕ) →
+    length a ≡ 32 → length b ≡ 32 → i < 32 →
+    get_or (zip_with both a b) i false ≡ (get_or a i false && get_or b i false)
+and_lane a b i la lb below =
+    get_or-zip_with both a b i false false false (omega only (la, below)) (omega only (lb, below))
+
+len_zip32 : {A B C : Type 0} (f : A → B → C) (a : List A) (b : List B) →
+    length a ≡ 32 → length b ≡ 32 → length (zip_with f a b) ≡ 32
+len_zip32 f a b la lb = omega only (length-zip_with f a b, la, lb)
+
+finish_first_set : (lanes_b : List Bool) (p : ℕ → Bool) (res : Option ℕ) →
+    length lanes_b ≡ 32 →
+    res ≡ cond (any lanes_b) (some (leading_unset lanes_b)) none →
+    ((i : ℕ) → i < 32 → get_or lanes_b i false ≡ p i) →
+    elim res [
+      | none ↦ (i : ℕ) → i < 32 → p i ≡ false
+      | some idx ↦ (idx < 32) × ((i : ℕ) → i < idx → p i ≡ false) × (p idx ≡ true)
+    ]
+finish_first_set lanes_b p res llen req lane_eq = go (any lanes_b) refl
+  where
+    go : (b : Bool) → any lanes_b ≡ b →
+      elim res [
+        | none ↦ (i : ℕ) → i < 32 → p i ≡ false
+        | some idx ↦ (idx < 32) × ((i : ℕ) → i < idx → p i ≡ false) × (p idx ≡ true)
+      ]
+    go false h =
+      let eq_none : res ≡ none = grind only (req, h) in
+      rw eq_none (λ i below. sym (lane_eq i below) ∙ none_set lanes_b i h)
+    go true h =
+      let idx = leading_unset lanes_b in
+      let eq_some : res ≡ some idx = grind only (req, h) in
+      let lt32 : idx < 32 = omega only (leading_unset-lt lanes_b h, llen) in
+      let before : (i : ℕ) → i < idx → p i ≡ false =
+        λ i bi. sym (lane_eq i (omega only (bi, lt32))) ∙ earlier_are_unset lanes_b i bi
+      in
+      let at_idx : p idx ≡ true = sym (lane_eq idx lt32) ∙ first_is_set lanes_b h in
+      rw eq_some (lt32, before, at_idx)
+
+extract_some : (p : ℕ → Bool) (res : Option ℕ) (idx : ℕ) →
+    elim res [
+      | none ↦ (i : ℕ) → i < 32 → p i ≡ false
+      | some j ↦ (j < 32) × ((i : ℕ) → i < j → p i ≡ false) × (p j ≡ true)
+    ] →
+    res ≡ some idx →
+    (idx < 32) × ((i : ℕ) → i < idx → p i ≡ false) × (p idx ≡ true)
+extract_some p res idx h eq =
+    subst (λ o. elim o [
+      | none ↦ (i : ℕ) → i < 32 → p i ≡ false
+      | some j ↦ (j < 32) × ((i : ℕ) → i < j → p i ≡ false) × (p j ≡ true)
+    ]) eq h
+
+extract_none : (p : ℕ → Bool) (res : Option ℕ) →
+    elim res [
+      | none ↦ (i : ℕ) → i < 32 → p i ≡ false
+      | some j ↦ (j < 32) × ((i : ℕ) → i < j → p i ≡ false) × (p j ≡ true)
+    ] →
+    res ≡ none →
+    (i : ℕ) → i < 32 → p i ≡ false
+extract_none p res h eq =
+    subst (λ o. elim o [
+      | none ↦ (i : ℕ) → i < 32 → p i ≡ false
+      | some j ↦ (j < 32) × ((i : ℕ) → i < j → p i ≡ false) × (p j ≡ true)
+    ]) eq h
+
+pub simd_first_trigger_32-returns {𝓁} : simd_first_trigger_32-returns-goal {𝓁}
+simd_first_trigger_32-returns known =
+    let buf = known.args.buf.now in
+    let pos = known.args.pos in
+    let long : pos + 32 ≤ length buf = known.requires in
+    let v = known.from_slice-v.result in
+    let v_eq : v ≡ take 32 (drop pos buf) =
+      grind (with_elements, known.index.ensures.value, known.from_slice-v.ensures.value)
+    in
+    let lv : length v ≡ 32 = rw v_eq (lane_len buf pos long) in
+    let r32 : (c : ℕ) → length (replicate {A = ℕ} 32 c) ≡ 32 = λ c. length-replicate {A = ℕ} 32 c in
+    let b_ge = bools known.simd_ge.result in
+    let b_le = bools known.simd_le.result in
+    let b_dig = bools known.bitand-digits.result in
+    let b_e1 = bools known.simd_eq.result in
+    let b_e2 = bools known.simd_eq-2.result in
+    let b_o1 = bools known.bitor.result in
+    let b_e3 = bools known.simd_eq-3.result in
+    let b_o2 = bools known.bitor-2.result in
+    let b_e4 = bools known.simd_eq-4.result in
+    let b_o3 = bools known.bitor-3.result in
+    let b_e5 = bools known.simd_eq-5.result in
+    let b_sp = bools known.bitor-specials.result in
+    let b_all = bools known.bitor-4.result in
+    let l_ge : length b_ge ≡ 32 = grind only (known.simd_ge.ensures.value, known.splat.ensures.value, len_zip32 leb _ _ (r32 48) lv) in
+    let l_le : length b_le ≡ 32 = grind only (known.simd_le.ensures.value, known.splat-2.ensures.value, len_zip32 leb _ _ lv (r32 57)) in
+    let l_dig : length b_dig ≡ 32 = grind only (known.bitand-digits.ensures.value, len_zip32 both b_ge b_le l_ge l_le) in
+    let l_e1 : length b_e1 ≡ 32 = grind only (known.simd_eq.ensures.value, known.splat-3.ensures.value, len_zip32 eqb _ _ lv (r32 64)) in
+    let l_e2 : length b_e2 ≡ 32 = grind only (known.simd_eq-2.ensures.value, known.splat-4.ensures.value, len_zip32 eqb _ _ lv (r32 45)) in
+    let l_o1 : length b_o1 ≡ 32 = grind only (known.bitor.ensures.value, len_zip32 either b_e1 b_e2 l_e1 l_e2) in
+    let l_e3 : length b_e3 ≡ 32 = grind only (known.simd_eq-3.ensures.value, known.splat-5.ensures.value, len_zip32 eqb _ _ lv (r32 95)) in
+    let l_o2 : length b_o2 ≡ 32 = grind only (known.bitor-2.ensures.value, len_zip32 either b_o1 b_e3 l_o1 l_e3) in
+    let l_e4 : length b_e4 ≡ 32 = grind only (known.simd_eq-4.ensures.value, known.splat-6.ensures.value, len_zip32 eqb _ _ lv (r32 75)) in
+    let l_o3 : length b_o3 ≡ 32 = grind only (known.bitor-3.ensures.value, len_zip32 either b_o2 b_e4 l_o2 l_e4) in
+    let l_e5 : length b_e5 ≡ 32 = grind only (known.simd_eq-5.ensures.value, known.splat-7.ensures.value, len_zip32 eqb _ _ lv (r32 74)) in
+    let l_sp : length b_sp ≡ 32 = grind only (known.bitor-specials.ensures.value, len_zip32 either b_o3 b_e5 l_o3 l_e5) in
+    let l_all : length b_all ≡ 32 = grind only (known.bitor-4.ensures.value, len_zip32 either b_dig b_sp l_dig l_sp) in
+    finish_first_set b_all (λ i. is_trigger_byte (get_or buf (pos + i) 0)) known.first_set.result l_all
+      known.first_set.ensures.first
+      (λ i below.
+        let x = get_or v i 0 in
+        let vi : x ≡ get_or buf (pos + i) 0 =
+          ap (λ xs. get_or xs i 0) v_eq ∙ lane_val buf pos i long below
+        in
+        let g_ge : get_or b_ge i false ≡ leb 48 x = grind only (known.simd_ge.ensures.value, known.splat.ensures.value, cmp_ge_lane v 48 i lv below) in
+        let g_le : get_or b_le i false ≡ leb x 57 = grind only (known.simd_le.ensures.value, known.splat-2.ensures.value, cmp_le_lane v 57 i lv below) in
+        let g_dig : get_or b_dig i false ≡ (leb 48 x && leb x 57) = grind only (known.bitand-digits.ensures.value, and_lane b_ge b_le i l_ge l_le below, g_ge, g_le) in
+        let g_e1 : get_or b_e1 i false ≡ eqb x 64 = grind only (known.simd_eq.ensures.value, known.splat-3.ensures.value, cmp_eq_lane v 64 i lv below) in
+        let g_e2 : get_or b_e2 i false ≡ eqb x 45 = grind only (known.simd_eq-2.ensures.value, known.splat-4.ensures.value, cmp_eq_lane v 45 i lv below) in
+        let g_o1 : get_or b_o1 i false ≡ (eqb x 64 || eqb x 45) = grind only (known.bitor.ensures.value, or_lane b_e1 b_e2 i l_e1 l_e2 below, g_e1, g_e2) in
+        let g_e3 : get_or b_e3 i false ≡ eqb x 95 = grind only (known.simd_eq-3.ensures.value, known.splat-5.ensures.value, cmp_eq_lane v 95 i lv below) in
+        let g_o2 : get_or b_o2 i false ≡ (eqb x 64 || eqb x 45 || eqb x 95) = grind only (known.bitor-2.ensures.value, or_lane b_o1 b_e3 i l_o1 l_e3 below, g_o1, g_e3) in
+        let g_e4 : get_or b_e4 i false ≡ eqb x 75 = grind only (known.simd_eq-4.ensures.value, known.splat-6.ensures.value, cmp_eq_lane v 75 i lv below) in
+        let g_o3 : get_or b_o3 i false ≡ (eqb x 64 || eqb x 45 || eqb x 95 || eqb x 75) = grind only (known.bitor-3.ensures.value, or_lane b_o2 b_e4 i l_o2 l_e4 below, g_o2, g_e4) in
+        let g_e5 : get_or b_e5 i false ≡ eqb x 74 = grind only (known.simd_eq-5.ensures.value, known.splat-7.ensures.value, cmp_eq_lane v 74 i lv below) in
+        let g_sp : get_or b_sp i false ≡ (eqb x 64 || eqb x 45 || eqb x 95 || eqb x 75 || eqb x 74) = grind only (known.bitor-specials.ensures.value, or_lane b_o3 b_e5 i l_o3 l_e5 below, g_o3, g_e5) in
+        let g_all : get_or b_all i false ≡ is_trigger_byte x = grind only (known.bitor-4.ensures.value, or_lane b_dig b_sp i l_dig l_sp below, g_dig, g_sp) in
+        grind only (g_all, vi))
+
+pub simd_find_next_trigger-returns-in-Some-clause-clean {𝓁} : simd_find_next_trigger-returns-in-Some-clause-clean-goal {𝓁}
+simd_find_next_trigger-returns-in-Some-clause-clean known k ge lt =
+    let cases : (k < known.vec.i) ⊎ (known.vec.i ≤ k) = omega in
+    elim cases [
+      | inl l ↦ known.vec.invariant.2 k ge l
+      | inr r ↦
+          let p2 = extract_some (λ j. is_trigger_byte (get_or known.args.buf.now (known.vec.i + j) 0))
+                known.simd_first_trigger_32.result known.in-Some.field-0
+                known.simd_first_trigger_32.ensures.value known.in-Some.is
+          in
+          let eq : k ≡ known.vec.i + (k - known.vec.i) = omega only r in
+          rw eq (p2.1 (k - known.vec.i) (omega only (r, lt)))
+    ]
+
+pub simd_find_next_trigger-vec-preserved {𝓁} : simd_find_next_trigger-vec-preserved-goal {𝓁}
+simd_find_next_trigger-vec-preserved known =
+    (omega only (known.vec.invariant.0, known.i.is),
+     omega only (known.vec.invariant.1, known.len.ensures.value, known.vec-test.is, known.i.is),
+     λ k ge lt.
+       let cases : (k < known.vec.i) ⊎ (known.vec.i ≤ k) = omega in
+       elim cases [
+         | inl l ↦ known.vec.invariant.2 k ge l
+         | inr r ↦
+             let p2 = extract_none (λ j. is_trigger_byte (get_or known.args.buf.now (known.vec.i + j) 0))
+                   known.simd_first_trigger_32.result
+                   known.simd_first_trigger_32.ensures.value known.in-None.is
+             in
+             let eq : k ≡ known.vec.i + (k - known.vec.i) = omega only r in
+             rw eq (p2 (k - known.vec.i) (omega only (r, lt, known.i.is)))
+       ])
+
+pub simd_first_json_stop_32-returns {𝓁} : simd_first_json_stop_32-returns-goal {𝓁}
+simd_first_json_stop_32-returns known =
+    let buf = known.args.buf.now in
+    let pos = known.args.pos in
+    let long : pos + 32 ≤ length buf = known.requires in
+    let v = known.from_slice-v.result in
+    let v_eq : v ≡ take 32 (drop pos buf) =
+      grind (with_elements, known.index.ensures.value, known.from_slice-v.ensures.value)
+    in
+    let lv : length v ≡ 32 = rw v_eq (lane_len buf pos long) in
+    let r32 : (c : ℕ) → length (replicate {A = ℕ} 32 c) ≡ 32 = λ c. length-replicate {A = ℕ} 32 c in
+    let b_lt = bools known.simd_lt.result in
+    let b_ge128 = bools known.simd_ge.result in
+    let b_na = bools known.bitor-non_ascii_or_ctrl.result in
+    let b_q = bools known.simd_eq.result in
+    let b_bs = bools known.simd_eq-2.result in
+    let b_js = bools known.bitor-json_struct.result in
+    let b_ge48 = bools known.simd_ge-2.result in
+    let b_le57 = bools known.simd_le.result in
+    let b_dig = bools known.bitand-digits.result in
+    let b_e1 = bools known.simd_eq-3.result in
+    let b_e2 = bools known.simd_eq-4.result in
+    let b_o1 = bools known.bitor.result in
+    let b_e3 = bools known.simd_eq-5.result in
+    let b_o2 = bools known.bitor-2.result in
+    let b_e4 = bools known.simd_eq-6.result in
+    let b_o3 = bools known.bitor-3.result in
+    let b_e5 = bools known.simd_eq-7.result in
+    let b_sp = bools known.bitor-specials.result in
+    let b_m1 = bools known.bitor-4.result in
+    let b_m2 = bools known.bitor-5.result in
+    let b_all = bools known.bitor-6.result in
+    let l_lt : length b_lt ≡ 32 = grind only (known.simd_lt.ensures.value, known.splat.ensures.value, len_zip32 ltb _ _ lv (r32 32)) in
+    let l_ge128 : length b_ge128 ≡ 32 = grind only (known.simd_ge.ensures.value, known.splat-2.ensures.value, len_zip32 leb _ _ (r32 128) lv) in
+    let l_na : length b_na ≡ 32 = grind only (known.bitor-non_ascii_or_ctrl.ensures.value, len_zip32 either b_lt b_ge128 l_lt l_ge128) in
+    let l_q : length b_q ≡ 32 = grind only (known.simd_eq.ensures.value, known.splat-3.ensures.value, len_zip32 eqb _ _ lv (r32 34)) in
+    let l_bs : length b_bs ≡ 32 = grind only (known.simd_eq-2.ensures.value, known.splat-4.ensures.value, len_zip32 eqb _ _ lv (r32 92)) in
+    let l_js : length b_js ≡ 32 = grind only (known.bitor-json_struct.ensures.value, len_zip32 either b_q b_bs l_q l_bs) in
+    let l_ge48 : length b_ge48 ≡ 32 = grind only (known.simd_ge-2.ensures.value, known.splat-5.ensures.value, len_zip32 leb _ _ (r32 48) lv) in
+    let l_le57 : length b_le57 ≡ 32 = grind only (known.simd_le.ensures.value, known.splat-6.ensures.value, len_zip32 leb _ _ lv (r32 57)) in
+    let l_dig : length b_dig ≡ 32 = grind only (known.bitand-digits.ensures.value, len_zip32 both b_ge48 b_le57 l_ge48 l_le57) in
+    let l_e1 : length b_e1 ≡ 32 = grind only (known.simd_eq-3.ensures.value, known.splat-7.ensures.value, len_zip32 eqb _ _ lv (r32 64)) in
+    let l_e2 : length b_e2 ≡ 32 = grind only (known.simd_eq-4.ensures.value, known.splat-8.ensures.value, len_zip32 eqb _ _ lv (r32 45)) in
+    let l_o1 : length b_o1 ≡ 32 = grind only (known.bitor.ensures.value, len_zip32 either b_e1 b_e2 l_e1 l_e2) in
+    let l_e3 : length b_e3 ≡ 32 = grind only (known.simd_eq-5.ensures.value, known.splat-9.ensures.value, len_zip32 eqb _ _ lv (r32 95)) in
+    let l_o2 : length b_o2 ≡ 32 = grind only (known.bitor-2.ensures.value, len_zip32 either b_o1 b_e3 l_o1 l_e3) in
+    let l_e4 : length b_e4 ≡ 32 = grind only (known.simd_eq-6.ensures.value, known.splat-10.ensures.value, len_zip32 eqb _ _ lv (r32 75)) in
+    let l_o3 : length b_o3 ≡ 32 = grind only (known.bitor-3.ensures.value, len_zip32 either b_o2 b_e4 l_o2 l_e4) in
+    let l_e5 : length b_e5 ≡ 32 = grind only (known.simd_eq-7.ensures.value, known.splat-11.ensures.value, len_zip32 eqb _ _ lv (r32 74)) in
+    let l_sp : length b_sp ≡ 32 = grind only (known.bitor-specials.ensures.value, len_zip32 either b_o3 b_e5 l_o3 l_e5) in
+    let l_m1 : length b_m1 ≡ 32 = grind only (known.bitor-4.ensures.value, len_zip32 either b_na b_js l_na l_js) in
+    let l_m2 : length b_m2 ≡ 32 = grind only (known.bitor-5.ensures.value, len_zip32 either b_m1 b_dig l_m1 l_dig) in
+    let l_all : length b_all ≡ 32 = grind only (known.bitor-6.ensures.value, len_zip32 either b_m2 b_sp l_m2 l_sp) in
+    finish_first_set b_all (λ i. is_json_stop_byte (get_or buf (pos + i) 0)) known.first_set.result l_all
+      known.first_set.ensures.first
+      (λ i below.
+        let x = get_or v i 0 in
+        let vi : x ≡ get_or buf (pos + i) 0 =
+          ap (λ xs. get_or xs i 0) v_eq ∙ lane_val buf pos i long below
+        in
+        let g_lt : get_or b_lt i false ≡ ltb x 32 = grind only (known.simd_lt.ensures.value, known.splat.ensures.value, cmp_lt_lane v 32 i lv below) in
+        let g_ge128 : get_or b_ge128 i false ≡ leb 128 x = grind only (known.simd_ge.ensures.value, known.splat-2.ensures.value, cmp_ge_lane v 128 i lv below) in
+        let g_na : get_or b_na i false ≡ (ltb x 32 || leb 128 x) = grind only (known.bitor-non_ascii_or_ctrl.ensures.value, or_lane b_lt b_ge128 i l_lt l_ge128 below, g_lt, g_ge128) in
+        let g_q : get_or b_q i false ≡ eqb x 34 = grind only (known.simd_eq.ensures.value, known.splat-3.ensures.value, cmp_eq_lane v 34 i lv below) in
+        let g_bs : get_or b_bs i false ≡ eqb x 92 = grind only (known.simd_eq-2.ensures.value, known.splat-4.ensures.value, cmp_eq_lane v 92 i lv below) in
+        let g_js : get_or b_js i false ≡ (eqb x 34 || eqb x 92) = grind only (known.bitor-json_struct.ensures.value, or_lane b_q b_bs i l_q l_bs below, g_q, g_bs) in
+        let g_ge48 : get_or b_ge48 i false ≡ leb 48 x = grind only (known.simd_ge-2.ensures.value, known.splat-5.ensures.value, cmp_ge_lane v 48 i lv below) in
+        let g_le57 : get_or b_le57 i false ≡ leb x 57 = grind only (known.simd_le.ensures.value, known.splat-6.ensures.value, cmp_le_lane v 57 i lv below) in
+        let g_dig : get_or b_dig i false ≡ (leb 48 x && leb x 57) = grind only (known.bitand-digits.ensures.value, and_lane b_ge48 b_le57 i l_ge48 l_le57 below, g_ge48, g_le57) in
+        let g_e1 : get_or b_e1 i false ≡ eqb x 64 = grind only (known.simd_eq-3.ensures.value, known.splat-7.ensures.value, cmp_eq_lane v 64 i lv below) in
+        let g_e2 : get_or b_e2 i false ≡ eqb x 45 = grind only (known.simd_eq-4.ensures.value, known.splat-8.ensures.value, cmp_eq_lane v 45 i lv below) in
+        let g_o1 : get_or b_o1 i false ≡ (eqb x 64 || eqb x 45) = grind only (known.bitor.ensures.value, or_lane b_e1 b_e2 i l_e1 l_e2 below, g_e1, g_e2) in
+        let g_e3 : get_or b_e3 i false ≡ eqb x 95 = grind only (known.simd_eq-5.ensures.value, known.splat-9.ensures.value, cmp_eq_lane v 95 i lv below) in
+        let g_o2 : get_or b_o2 i false ≡ (eqb x 64 || eqb x 45 || eqb x 95) = grind only (known.bitor-2.ensures.value, or_lane b_o1 b_e3 i l_o1 l_e3 below, g_o1, g_e3) in
+        let g_e4 : get_or b_e4 i false ≡ eqb x 75 = grind only (known.simd_eq-6.ensures.value, known.splat-10.ensures.value, cmp_eq_lane v 75 i lv below) in
+        let g_o3 : get_or b_o3 i false ≡ (eqb x 64 || eqb x 45 || eqb x 95 || eqb x 75) = grind only (known.bitor-3.ensures.value, or_lane b_o2 b_e4 i l_o2 l_e4 below, g_o2, g_e4) in
+        let g_e5 : get_or b_e5 i false ≡ eqb x 74 = grind only (known.simd_eq-7.ensures.value, known.splat-11.ensures.value, cmp_eq_lane v 74 i lv below) in
+        let g_sp : get_or b_sp i false ≡ (eqb x 64 || eqb x 45 || eqb x 95 || eqb x 75 || eqb x 74) = grind only (known.bitor-specials.ensures.value, or_lane b_o3 b_e5 i l_o3 l_e5 below, g_o3, g_e5) in
+        let g_m1 : get_or b_m1 i false ≡ ((ltb x 32 || leb 128 x) || (eqb x 34 || eqb x 92)) = grind only (known.bitor-4.ensures.value, or_lane b_na b_js i l_na l_js below, g_na, g_js) in
+        let g_m2 : get_or b_m2 i false ≡ (((ltb x 32 || leb 128 x) || (eqb x 34 || eqb x 92)) || (leb 48 x && leb x 57)) = grind only (known.bitor-5.ensures.value, or_lane b_m1 b_dig i l_m1 l_dig below, g_m1, g_dig) in
+        let g_all : get_or b_all i false ≡ is_json_stop_byte x = grind only (known.bitor-6.ensures.value, or_lane b_m2 b_sp i l_m2 l_sp below, g_m2, g_sp) in
+        grind only (g_all, vi))
+
+pub simd_find_next_json_stop-returns-in-Some-clause-clean {𝓁} : simd_find_next_json_stop-returns-in-Some-clause-clean-goal {𝓁}
+simd_find_next_json_stop-returns-in-Some-clause-clean known k ge lt =
+    let cases : (k < known.vec.i) ⊎ (known.vec.i ≤ k) = omega in
+    elim cases [
+      | inl l ↦ known.vec.invariant.2 k ge l
+      | inr r ↦
+          let p2 = extract_some (λ j. is_json_stop_byte (get_or known.args.buf.now (known.vec.i + j) 0))
+                known.simd_first_json_stop_32.result known.in-Some.field-0
+                known.simd_first_json_stop_32.ensures.value known.in-Some.is
+          in
+          let eq : k ≡ known.vec.i + (k - known.vec.i) = omega only r in
+          rw eq (p2.1 (k - known.vec.i) (omega only (r, lt)))
+    ]
+
+pub simd_find_next_json_stop-vec-preserved {𝓁} : simd_find_next_json_stop-vec-preserved-goal {𝓁}
+simd_find_next_json_stop-vec-preserved known =
+    (omega only (known.vec.invariant.0, known.i.is),
+     omega only (known.vec.invariant.1, known.len.ensures.value, known.vec-test.is, known.i.is),
+     λ k ge lt.
+       let cases : (k < known.vec.i) ⊎ (known.vec.i ≤ k) = omega in
+       elim cases [
+         | inl l ↦ known.vec.invariant.2 k ge l
+         | inr r ↦
+             let p2 = extract_none (λ j. is_json_stop_byte (get_or known.args.buf.now (known.vec.i + j) 0))
+                   known.simd_first_json_stop_32.result
+                   known.simd_first_json_stop_32.ensures.value known.in-None.is
+             in
+             let eq : k ≡ known.vec.i + (k - known.vec.i) = omega only r in
+             rw eq (p2 (k - known.vec.i) (omega only (r, lt, known.i.is)))
+       ])
+
+pub simd_first_json_delim_32-returns {𝓁} : simd_first_json_delim_32-returns-goal {𝓁}
+simd_first_json_delim_32-returns known =
+    let buf = known.args.buf.now in
+    let pos = known.args.pos in
+    let long : pos + 32 ≤ length buf = known.requires in
+    let v = known.from_slice-v.result in
+    let v_eq : v ≡ take 32 (drop pos buf) =
+      grind (with_elements, known.index.ensures.value, known.from_slice-v.ensures.value)
+    in
+    let lv : length v ≡ 32 = rw v_eq (lane_len buf pos long) in
+    let r32 : (c : ℕ) → length (replicate {A = ℕ} 32 c) ≡ 32 = λ c. length-replicate {A = ℕ} 32 c in
+    let b_lt = bools known.simd_lt.result in
+    let b_q = bools known.simd_eq.result in
+    let b_cq = bools known.bitor-ctrl_or_quote.result in
+    let b_bs = bools known.simd_eq-2.result in
+    let b_all = bools known.bitor-all.result in
+    let l_lt : length b_lt ≡ 32 = grind only (known.simd_lt.ensures.value, known.splat.ensures.value, len_zip32 ltb _ _ lv (r32 32)) in
+    let l_q : length b_q ≡ 32 = grind only (known.simd_eq.ensures.value, known.splat-2.ensures.value, len_zip32 eqb _ _ lv (r32 34)) in
+    let l_cq : length b_cq ≡ 32 = grind only (known.bitor-ctrl_or_quote.ensures.value, len_zip32 either b_lt b_q l_lt l_q) in
+    let l_bs : length b_bs ≡ 32 = grind only (known.simd_eq-2.ensures.value, known.splat-3.ensures.value, len_zip32 eqb _ _ lv (r32 92)) in
+    let l_all : length b_all ≡ 32 = grind only (known.bitor-all.ensures.value, len_zip32 either b_cq b_bs l_cq l_bs) in
+    finish_first_set b_all (λ i. is_json_delim_byte (get_or buf (pos + i) 0)) known.first_set.result l_all
+      known.first_set.ensures.first
+      (λ i below.
+        let x = get_or v i 0 in
+        let vi : x ≡ get_or buf (pos + i) 0 =
+          ap (λ xs. get_or xs i 0) v_eq ∙ lane_val buf pos i long below
+        in
+        let g_lt : get_or b_lt i false ≡ ltb x 32 = grind only (known.simd_lt.ensures.value, known.splat.ensures.value, cmp_lt_lane v 32 i lv below) in
+        let g_q : get_or b_q i false ≡ eqb x 34 = grind only (known.simd_eq.ensures.value, known.splat-2.ensures.value, cmp_eq_lane v 34 i lv below) in
+        let g_cq : get_or b_cq i false ≡ (ltb x 32 || eqb x 34) = grind only (known.bitor-ctrl_or_quote.ensures.value, or_lane b_lt b_q i l_lt l_q below, g_lt, g_q) in
+        let g_bs : get_or b_bs i false ≡ eqb x 92 = grind only (known.simd_eq-2.ensures.value, known.splat-3.ensures.value, cmp_eq_lane v 92 i lv below) in
+        let g_all : get_or b_all i false ≡ is_json_delim_byte x = grind only (known.bitor-all.ensures.value, or_lane b_cq b_bs i l_cq l_bs below, g_cq, g_bs) in
+        grind only (g_all, vi))
+
+pub simd_find_next_json_delim-returns-in-Some-clause-clean {𝓁} : simd_find_next_json_delim-returns-in-Some-clause-clean-goal {𝓁}
+simd_find_next_json_delim-returns-in-Some-clause-clean known k ge lt =
+    let cases : (k < known.vec.i) ⊎ (known.vec.i ≤ k) = omega in
+    elim cases [
+      | inl l ↦ known.vec.invariant.2 k ge l
+      | inr r ↦
+          let p2 = extract_some (λ j. is_json_delim_byte (get_or known.args.buf.now (known.vec.i + j) 0))
+                known.simd_first_json_delim_32.result known.in-Some.field-0
+                known.simd_first_json_delim_32.ensures.value known.in-Some.is
+          in
+          let eq : k ≡ known.vec.i + (k - known.vec.i) = omega only r in
+          rw eq (p2.1 (k - known.vec.i) (omega only (r, lt)))
+    ]
+
+pub simd_find_next_json_delim-vec-preserved {𝓁} : simd_find_next_json_delim-vec-preserved-goal {𝓁}
+simd_find_next_json_delim-vec-preserved known =
+    (omega only (known.vec.invariant.0, known.i.is),
+     omega only (known.vec.invariant.1, known.len.ensures.value, known.vec-test.is, known.i.is),
+     λ k ge lt.
+       let cases : (k < known.vec.i) ⊎ (known.vec.i ≤ k) = omega in
+       elim cases [
+         | inl l ↦ known.vec.invariant.2 k ge l
+         | inr r ↦
+             let p2 = extract_none (λ j. is_json_delim_byte (get_or known.args.buf.now (known.vec.i + j) 0))
+                   known.simd_first_json_delim_32.result
+                   known.simd_first_json_delim_32.ensures.value known.in-None.is
+             in
+             let eq : k ≡ known.vec.i + (k - known.vec.i) = omega only r in
+             rw eq (p2 (k - known.vec.i) (omega only (r, lt, known.i.is)))
+       ])
+
+pub simd_first_non_ascii_32-returns {𝓁} : simd_first_non_ascii_32-returns-goal {𝓁}
+simd_first_non_ascii_32-returns known =
+    let buf = known.args.buf.now in
+    let pos = known.args.pos in
+    let long : pos + 32 ≤ length buf = known.requires in
+    let v = known.from_slice-v.result in
+    let v_eq : v ≡ take 32 (drop pos buf) =
+      grind (with_elements, known.index.ensures.value, known.from_slice-v.ensures.value)
+    in
+    let lv : length v ≡ 32 = rw v_eq (lane_len buf pos long) in
+    let r32 = length-replicate {A = ℕ} 32 128 in
+    let b_ge = bools known.simd_ge.result in
+    let l_ge : length b_ge ≡ 32 = grind only (known.simd_ge.ensures.value, known.splat.ensures.value, len_zip32 leb _ _ r32 lv) in
+    finish_first_set b_ge (λ i. is_non_ascii (get_or buf (pos + i) 0)) known.first_set.result l_ge
+      known.first_set.ensures.first
+      (λ i below.
+        let x = get_or v i 0 in
+        let vi : x ≡ get_or buf (pos + i) 0 =
+          ap (λ xs. get_or xs i 0) v_eq ∙ lane_val buf pos i long below
+        in
+        let g_ge : get_or b_ge i false ≡ leb 128 x = grind only (known.simd_ge.ensures.value, known.splat.ensures.value, cmp_ge_lane v 128 i lv below) in
+        grind only (g_ge, vi))
+
+pub simd_find_non_ascii-returns-in-Some-clause-clean {𝓁} : simd_find_non_ascii-returns-in-Some-clause-clean-goal {𝓁}
+simd_find_non_ascii-returns-in-Some-clause-clean known k ge lt =
+    let cases : (k < known.vec.i) ⊎ (known.vec.i ≤ k) = omega in
+    elim cases [
+      | inl l ↦ known.vec.invariant.2 k ge l
+      | inr r ↦
+          let p2 = extract_some (λ j. is_non_ascii (get_or known.args.buf.now (known.vec.i + j) 0))
+                known.simd_first_non_ascii_32.result known.in-Some.field-0
+                known.simd_first_non_ascii_32.ensures.value known.in-Some.is
+          in
+          let eq : k ≡ known.vec.i + (k - known.vec.i) = omega only r in
+          rw eq (p2.1 (k - known.vec.i) (omega only (r, lt)))
+    ]
+
+pub simd_find_non_ascii-vec-preserved {𝓁} : simd_find_non_ascii-vec-preserved-goal {𝓁}
+simd_find_non_ascii-vec-preserved known =
+    (omega only (known.vec.invariant.0, known.i.is),
+     omega only (known.vec.invariant.1, known.len.ensures.value, known.vec-test.is, known.i.is),
+     λ k ge lt.
+       let cases : (k < known.vec.i) ⊎ (known.vec.i ≤ k) = omega in
+       elim cases [
+         | inl l ↦ known.vec.invariant.2 k ge l
+         | inr r ↦
+             let p2 = extract_none (λ j. is_non_ascii (get_or known.args.buf.now (known.vec.i + j) 0))
+                   known.simd_first_non_ascii_32.result
+                   known.simd_first_non_ascii_32.ensures.value known.in-None.is
+             in
+             let eq : k ≡ known.vec.i + (k - known.vec.i) = omega only r in
+             rw eq (p2 (k - known.vec.i) (omega only (r, lt, known.i.is)))
+       ])

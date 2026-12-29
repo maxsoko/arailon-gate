@@ -1,0 +1,14 @@
+load("@rattle//bazel:rules.bzl", "rattle_binary")
+
+rattle_binary(
+    name = "arailon_gate",
+    o3 = True,
+    whole_program = True,
+    visibility = ["//visibility:public"],
+    deps = [
+        "//crates/detectors",
+        "//crates/sanitizer",
+        "//crates/simd_scan",
+        "@rattle//library/std",
+    ],
+)

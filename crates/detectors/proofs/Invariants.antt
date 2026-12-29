@@ -1,0 +1,96 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from RattleGenerated.Prelude use Bool, false, length, min, true, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≡◌, ◌≤◌
+from Rattle.detectors.crate.given use
+    card-luhn_valid-given, card-match_card-given, email-scan_email_domain-given,
+    email-scan_email_local-given, secret-akia_body_ok-given, secret-distinct4-given,
+    secret-scan_secret_seg-given, secret-scan_secret_tail-given
+from Rattle.detectors.specs.Card use card_scan_go, luhn_go
+from Rattle.detectors.specs.Email use email_domain_go, email_local_go
+from Rattle.detectors.specs.Secret use akia_body_go, distinct4_go, secret_seg_go, secret_tail_go
+
+abbrev pub card-luhn_valid {𝓁} : card-luhn_valid-given {𝓁, _}
+card-luhn_valid = record {
+  luhn = λ now.
+    (now.start ≤ now.idx)
+    × (now.idx ≤ now.end)
+    × (now.sum ≤ 9 * (now.end - now.idx))
+    × (luhn_go (now.idx - now.start) now.buf.now now.idx now.sum now.dbl
+       ≡ luhn_go (now.end - now.start) now.buf.now now.end 0 false);
+  luhn-measure = λ now. now.idx - now.start;
+}
+
+abbrev pub card-match_card {𝓁} : card-match_card-given {𝓁, _}
+card-match_card = record {
+  scan = λ now.
+    (now.pos ≤ now.i)
+    × (now.i ≤ now.limit)
+    × (now.digits < 19)
+    × (card_scan_go (now.limit - now.i) now.buf.now now.pos now.i now.digits now.prev_sep now.best
+       ≡ card_scan_go (now.limit - now.pos) now.buf.now now.pos now.pos 0 false 0);
+  scan-measure = λ now. now.limit - now.i;
+}
+
+abbrev pub email-scan_email_local {𝓁} : email-scan_email_local-given {𝓁, _}
+email-scan_email_local = record {
+  local = λ now.
+    (now.pos ≤ now.i)
+    × (now.i ≤ now.lim)
+    × (email_local_go (now.lim - now.i) now.buf.now now.i
+       ≡ email_local_go (now.lim - now.pos) now.buf.now now.pos);
+  local-measure = λ now. now.lim - now.i;
+}
+
+abbrev pub email-scan_email_domain {𝓁} : email-scan_email_domain-given {𝓁, _}
+email-scan_email_domain = record {
+  dom = λ now.
+    (now.d0 ≤ now.i)
+    × (now.i ≤ now.lim)
+    × (now.best ≤ now.lim)
+    × (now.labels ≤ now.i - now.d0)
+    × (now.cur_len ≤ now.i - now.d0)
+    × (email_domain_go (now.lim - now.i) now.buf.now now.i now.labels now.cur_len now.cur_alpha now.last_alnum now.best
+       ≡ email_domain_go (now.lim - now.d0) now.buf.now now.d0 0 0 true false 0);
+  dom-measure = λ now. now.lim - now.i;
+}
+
+abbrev pub secret-distinct4 {𝓁} : secret-distinct4-given {𝓁, _}
+secret-distinct4 = record {
+  dist = λ now.
+    (now.start ≤ now.i)
+    × (now.i ≤ now.end)
+    × (distinct4_go (now.end - now.i) now.buf.now now.i now.seen now.c0 now.c1 now.c2
+       ≡ distinct4_go (now.end - now.start) now.buf.now now.start 0 0 0 0);
+  dist-measure = λ now. now.end - now.i;
+}
+
+abbrev pub secret-scan_secret_tail {𝓁} : secret-scan_secret_tail-given {𝓁, _}
+secret-scan_secret_tail = record {
+  tail = λ now.
+    (now.start ≤ now.i)
+    × (now.i ≤ now.lim)
+    × (now.last_alnum ≤ now.lim)
+    × (secret_tail_go (now.lim - now.i) now.buf.now now.i now.last_alnum
+       ≡ secret_tail_go (now.lim - now.start) now.buf.now now.start 0);
+  tail-measure = λ now. now.lim - now.i;
+}
+
+abbrev pub secret-scan_secret_seg {𝓁} : secret-scan_secret_seg-given {𝓁, _}
+secret-scan_secret_seg = record {
+  seg = λ now.
+    (now.start ≤ now.i)
+    × (now.i ≤ now.lim)
+    × (secret_seg_go (now.lim - now.i) now.buf.now now.i
+       ≡ secret_seg_go (now.lim - now.start) now.buf.now now.start);
+  seg-measure = λ now. now.lim - now.i;
+}
+
+abbrev pub secret-akia_body_ok {𝓁} : secret-akia_body_ok-given {𝓁, _}
+secret-akia_body_ok = record {
+  akia = λ now.
+    (now.k ≤ 16)
+    × (akia_body_go (16 - now.k) now.buf.now (now.start + now.k)
+       ≡ akia_body_go 16 now.buf.now now.start);
+  akia-measure = λ now. 16 - now.k;
+}

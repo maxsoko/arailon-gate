@@ -1,0 +1,26 @@
+from Prim.Native.Nat use ℕ, ◌+◌, ◌≤◌
+from Rattle.detectors.specs.Chars use is_digit, left_ok, right_ok
+from native.Bool use eqb, leb
+from native.List use get_or, length
+from std.Bool use Bool, cond, ◌&&◌
+from std.List use List
+
+abbrev pub match_ssn : (prev : ℕ) (buf : List ℕ) (pos : ℕ) → ℕ
+match_ssn prev buf pos =
+  let ok =
+    left_ok prev
+    && leb (pos + 11) (length buf)
+    && is_digit (get_or buf pos 0)
+    && is_digit (get_or buf (pos + 1) 0)
+    && is_digit (get_or buf (pos + 2) 0)
+    && eqb (get_or buf (pos + 3) 0) 45
+    && is_digit (get_or buf (pos + 4) 0)
+    && is_digit (get_or buf (pos + 5) 0)
+    && eqb (get_or buf (pos + 6) 0) 45
+    && is_digit (get_or buf (pos + 7) 0)
+    && is_digit (get_or buf (pos + 8) 0)
+    && is_digit (get_or buf (pos + 9) 0)
+    && is_digit (get_or buf (pos + 10) 0)
+    && right_ok buf (pos + 11)
+  in
+  cond ok 11 0

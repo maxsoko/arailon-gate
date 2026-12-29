@@ -1,0 +1,108 @@
+use simd_scan::simd_find_non_ascii;
+
+#[inline]
+#[total]
+pub fn is_cont(b: u8) -> bool
+    ensures { result ≡ specs.is_cont b }
+{
+    b >= 128 && b <= 191
+}
+
+#[inline]
+#[total]
+pub fn utf8_step(buf: &[u8], pos: usize) -> usize
+    requires { pos ≤ length buf.now }
+    ensures val { result ≡ specs.utf8_step buf.now pos }
+    ensures bound { result ≤ 4 × pos + result ≤ length buf.now }
+{
+    if pos >= buf.len() {
+        return 0;
+    }
+    let b0 = buf[pos];
+    if b0 < 128 {
+        return 1;
+    }
+    let rem = buf.len() - pos;
+    if b0 >= 194 && b0 <= 223 {
+        if rem >= 2 && is_cont(buf[pos + 1]) { 2 } else { 0 }
+    } else if b0 == 224 {
+        if rem >= 3 && buf[pos + 1] >= 160 && buf[pos + 1] <= 191 && is_cont(buf[pos + 2]) {
+            3
+        } else {
+            0
+        }
+    } else if (b0 >= 225 && b0 <= 236) || (b0 >= 238 && b0 <= 239) {
+        if rem >= 3 && is_cont(buf[pos + 1]) && is_cont(buf[pos + 2]) { 3 } else { 0 }
+    } else if b0 == 237 {
+        if rem >= 3 && buf[pos + 1] >= 128 && buf[pos + 1] <= 159 && is_cont(buf[pos + 2]) {
+            3
+        } else {
+            0
+        }
+    } else if b0 == 240 {
+        if rem >= 4
+            && buf[pos + 1] >= 144
+            && buf[pos + 1] <= 191
+            && is_cont(buf[pos + 2])
+            && is_cont(buf[pos + 3])
+        {
+            4
+        } else {
+            0
+        }
+    } else if b0 >= 241 && b0 <= 243 {
+        if rem >= 4 && is_cont(buf[pos + 1]) && is_cont(buf[pos + 2]) && is_cont(buf[pos + 3]) {
+            4
+        } else {
+            0
+        }
+    } else if b0 == 244 {
+        if rem >= 4
+            && buf[pos + 1] >= 128
+            && buf[pos + 1] <= 143
+            && is_cont(buf[pos + 2])
+            && is_cont(buf[pos + 3])
+        {
+            4
+        } else {
+            0
+        }
+    } else {
+        0
+    }
+}
+
+#[total]
+pub fn is_valid_utf8_scalar(buf: &[u8]) -> bool
+    ensures { result ≡ specs.is_valid_utf8 buf.now }
+{
+    let mut i: usize = 0;
+    'utf8: while i < buf.len() {
+        let step = utf8_step(buf, i);
+        if step == 0 {
+            return false;
+        }
+        i += step;
+    }
+    true
+}
+
+#[total]
+pub fn is_valid_utf8_simd(buf: &[u8]) -> bool
+    ensures { result ≡ specs.is_valid_utf8 buf.now }
+{
+    let mut i: usize = 0;
+    'utf8s: while i < buf.len() {
+        let next = simd_find_non_ascii(buf, i);
+        i = next;
+        if i >= buf.len() {
+            return true;
+        }
+        let step = utf8_step(buf, i);
+        if step == 0 {
+            return false;
+        }
+        i += step;
+    }
+    true
+}

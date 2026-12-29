@@ -1,0 +1,40 @@
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌-◌
+from Rattle.detectors.specs.Chars use is_digit, left_ok, right_ok
+from native.Bool use eqb, leb, ltb
+from native.List use get_or, length
+from std.Bool use Bool, cond, ◌&&◌
+from std.List use List
+
+abbrev pub parse_octet : (buf : List ℕ) (pos : ℕ) → ℕ
+parse_octet buf pos =
+  cond (ltb pos (length buf) && is_digit (get_or buf pos 0))
+    (let d0 = get_or buf pos 0 - 48 in
+     cond (eqb d0 0) 1
+       (cond (ltb (pos + 1) (length buf) && is_digit (get_or buf (pos + 1) 0))
+         (let d1 = get_or buf (pos + 1) 0 - 48 in
+          cond (ltb (pos + 2) (length buf) && is_digit (get_or buf (pos + 2) 0))
+            (let d2 = get_or buf (pos + 2) 0 - 48 in
+             cond (leb (d0 * 100 + d1 * 10 + d2) 255) 3 0)
+            2)
+         1))
+    0
+
+abbrev pub match_ipv4 : (prev : ℕ) (buf : List ℕ) (pos : ℕ) → ℕ
+match_ipv4 prev buf pos =
+  cond (left_ok prev)
+    (let l1 = parse_octet buf pos in
+     cond (ltb 0 l1 && ltb (pos + l1) (length buf) && eqb (get_or buf (pos + l1) 0) 46)
+       (let p2 = pos + l1 + 1 in
+        let l2 = parse_octet buf p2 in
+        cond (ltb 0 l2 && ltb (p2 + l2) (length buf) && eqb (get_or buf (p2 + l2) 0) 46)
+          (let p3 = p2 + l2 + 1 in
+           let l3 = parse_octet buf p3 in
+           cond (ltb 0 l3 && ltb (p3 + l3) (length buf) && eqb (get_or buf (p3 + l3) 0) 46)
+             (let p4 = p3 + l3 + 1 in
+              let l4 = parse_octet buf p4 in
+              let end = p4 + l4 in
+              cond (ltb 0 l4 && right_ok buf end) (end - pos) 0)
+             0)
+          0)
+       0)
+    0

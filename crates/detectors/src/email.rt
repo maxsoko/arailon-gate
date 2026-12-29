@@ -1,0 +1,78 @@
+use crate::chars::{
+    MAX_TOKEN_LEN, bounded_end, is_alnum, is_alpha, is_email_domain, is_email_local, left_ok,
+    right_ok,
+};
+
+#[total]
+pub fn scan_email_local(buf: &[u8], pos: usize, lim: usize) -> usize
+    requires { pos ≤ lim × lim ≤ length buf.now }
+    ensures val { result ≡ specs.email_local_go (lim - pos) buf.now pos }
+    ensures bound { pos ≤ result × result ≤ lim }
+{
+    let mut i = pos;
+    'local: while i < lim {
+        if !is_email_local(buf[i]) {
+            break;
+        }
+        i += 1;
+    }
+    i
+}
+
+#[total]
+pub fn scan_email_domain(buf: &[u8], d0: usize, lim: usize) -> usize
+    requires { d0 ≤ lim × lim ≤ length buf.now }
+    ensures val { result ≡ specs.email_domain_go (lim - d0) buf.now d0 0 0 true false 0 }
+    ensures bound { result ≤ lim }
+{
+    let mut i = d0;
+    let mut labels: usize = 0;
+    let mut cur_len: usize = 0;
+    let mut cur_alpha = true;
+    let mut last_alnum = false;
+    let mut best: usize = 0;
+    'dom: while i < lim {
+        let b = buf[i];
+        if is_email_domain(b) {
+            if cur_len == 0 && !is_alnum(b) {
+                break;
+            }
+            cur_len += 1;
+            cur_alpha = cur_alpha && is_alpha(b);
+            last_alnum = is_alnum(b);
+            i += 1;
+            let next_not_at = if i == buf.len() { true } else { buf[i] != 64 };
+            if labels >= 1 && cur_len >= 2 && cur_alpha && right_ok(buf, i) && next_not_at {
+                best = i;
+            }
+        } else if b == 46 && cur_len > 0 && last_alnum {
+            labels += 1;
+            cur_len = 0;
+            cur_alpha = true;
+            last_alnum = false;
+            i += 1;
+        } else {
+            break;
+        }
+    }
+    best
+}
+
+#[total]
+pub fn match_email(prev: u8, buf: &[u8], pos: usize) -> usize
+    requires { pos ≤ length buf.now }
+    ensures { result ≡ specs.match_email prev buf.now pos }
+{
+    if !left_ok(prev) || pos >= buf.len() || !is_alnum(buf[pos]) {
+        return 0;
+    }
+    let local_lim = bounded_end(buf.len(), pos, 64);
+    let at_pos = scan_email_local(buf, pos, local_lim);
+    if at_pos <= pos || at_pos >= buf.len() || buf[at_pos] != 64 || !is_alnum(buf[at_pos - 1]) {
+        return 0;
+    }
+    let d0 = at_pos + 1;
+    let dom_lim = bounded_end(buf.len(), pos, MAX_TOKEN_LEN);
+    let end = scan_email_domain(buf, d0, dom_lim);
+    if end > pos { end - pos } else { 0 }
+}

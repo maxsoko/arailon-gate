@@ -1,0 +1,146 @@
+
+pub const MAX_TOKEN_LEN: usize = 2048;
+pub const OVERLAP_WINDOW: usize = 2049;
+pub const TRIGGER_LOOKAHEAD: usize = 64;
+
+pub const KIND_NONE: u8 = 0;
+pub const KIND_SECRET: u8 = 1;
+pub const KIND_CARD: u8 = 2;
+pub const KIND_EMAIL: u8 = 3;
+pub const KIND_SSN: u8 = 4;
+pub const KIND_IP: u8 = 5;
+
+#[inline]
+#[total]
+pub fn is_digit(b: u8) -> bool
+    ensures { result ≡ specs.is_digit b }
+{
+    b >= 48 && b <= 57
+}
+
+#[inline]
+#[total]
+pub fn is_upper(b: u8) -> bool
+    ensures { result ≡ specs.is_upper b }
+{
+    b >= 65 && b <= 90
+}
+
+#[inline]
+#[total]
+pub fn is_lower(b: u8) -> bool
+    ensures { result ≡ specs.is_lower b }
+{
+    b >= 97 && b <= 122
+}
+
+#[inline]
+#[total]
+pub fn is_alpha(b: u8) -> bool
+    ensures { result ≡ specs.is_alpha b }
+{
+    is_upper(b) || is_lower(b)
+}
+
+#[inline]
+#[total]
+pub fn is_alnum(b: u8) -> bool
+    ensures { result ≡ specs.is_alnum b }
+{
+    is_digit(b) || is_alpha(b)
+}
+
+#[inline]
+#[total]
+pub fn is_upper_or_digit(b: u8) -> bool
+    ensures { result ≡ specs.is_upper_or_digit b }
+{
+    is_upper(b) || is_digit(b)
+}
+
+#[inline]
+#[total]
+pub fn is_email_local(b: u8) -> bool
+    ensures { result ≡ specs.is_email_local b }
+{
+    is_alnum(b) || b == 46 || b == 95 || b == 37 || b == 43 || b == 45
+}
+
+#[inline]
+#[total]
+pub fn is_email_domain(b: u8) -> bool
+    ensures { result ≡ specs.is_email_domain b }
+{
+    is_alnum(b) || b == 45
+}
+
+#[inline]
+#[total]
+pub fn is_secret_char(b: u8) -> bool
+    ensures { result ≡ specs.is_secret_char b }
+{
+    is_alnum(b) || b == 95 || b == 45
+}
+
+#[inline]
+#[total]
+pub fn is_trigger_byte(b: u8) -> bool
+    ensures { result ≡ specs.is_trigger_byte b }
+{
+    is_digit(b) || b == 64 || b == 45 || b == 95 || b == 75 || b == 74
+}
+
+#[inline]
+#[total]
+pub fn left_ok(prev: u8) -> bool
+    ensures { result ≡ specs.left_ok prev }
+{
+    !is_alnum(prev)
+}
+
+#[inline]
+#[total]
+pub fn right_ok(buf: &[u8], end: usize) -> bool
+    requires { end ≤ length buf.now }
+    ensures { result ≡ specs.right_ok buf.now end }
+{
+    if end == buf.len() {
+        true
+    } else {
+        !is_alnum(buf[end])
+    }
+}
+
+#[inline]
+#[total]
+pub fn bounded_end(buf_len: usize, pos: usize, max_len: usize) -> usize
+    requires { pos ≤ buf_len }
+    ensures { result ≡ min buf_len (pos + max_len) }
+{
+    let rem = buf_len - pos;
+    if rem < max_len {
+        buf_len
+    } else {
+        pos + max_len
+    }
+}
+
+#[inline]
+#[total]
+pub fn redaction_tag(kind: u8) -> &'static [u8]
+    ensures { result.now ≡ specs.tag_of kind }
+{
+    if kind == KIND_SECRET {
+        b"[REDACTED_SECRET]"
+    } else if kind == KIND_CARD {
+        b"[REDACTED_CARD]"
+    } else if kind == KIND_EMAIL {
+        b"[REDACTED_EMAIL]"
+    } else if kind == KIND_SSN {
+        b"[REDACTED_SSN]"
+    } else if kind == KIND_IP {
+        b"[REDACTED_IP]"
+    } else {
+        b""
+    }
+}

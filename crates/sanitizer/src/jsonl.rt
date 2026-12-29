@@ -1,0 +1,966 @@
+use crate::span::{Counts, sat_add_u64, sanitize_span};
+use crate::utf8::{is_valid_utf8_scalar, is_valid_utf8_simd};
+use detectors::is_digit;
+use simd_scan::{simd_find_next_json_delim, simd_find_next_json_stop};
+
+ghost { from Rattle.simd_scan.specs use is_json_stop_byte as spec_is_json_stop_byte };
+ghost { from native.Bool use ltb };
+ghost { from native.List use get_or };
+
+const MAX_JSON_DEPTH: usize = 512;
+pub const DEFAULT_MAX_LINE_BYTES: usize = 16777216;
+pub const MAX_LINE_BYTES_LIMIT: usize = 268435456;
+
+const CONT_ARR: u8 = 0;
+const CONT_OBJ: u8 = 1;
+
+const ST_VALUE: u8 = 0;
+const ST_OBJ_KEY_OR_CLOSE: u8 = 1;
+const ST_OBJ_KEY: u8 = 2;
+const ST_ARR_VAL_OR_CLOSE: u8 = 3;
+const ST_AFTER_VAL: u8 = 4;
+
+#[derive(Copy, Clone)]
+pub struct AuditReceipt {
+    pub total_bytes: u64,
+    pub total_records: u64,
+    pub passed_records: u64,
+    pub quarantined_records: u64,
+    pub secret_redactions: u64,
+    pub card_redactions: u64,
+    pub email_redactions: u64,
+    pub ssn_redactions: u64,
+    pub ip_redactions: u64,
+    pub quarantined: bool,
+}
+
+impl AuditReceipt {
+    #[total]
+    pub fn zero() -> AuditReceipt
+        ensures {
+            (result.total_records ≡ 0)
+            × (result.passed_records ≡ 0)
+            × (result.quarantined_records ≡ 0)
+            × (result.quarantined ≡ false)
+        }
+    {
+        AuditReceipt {
+            total_bytes: 0,
+            total_records: 0,
+            passed_records: 0,
+            quarantined_records: 0,
+            secret_redactions: 0,
+            card_redactions: 0,
+            email_redactions: 0,
+            ssn_redactions: 0,
+            ip_redactions: 0,
+            quarantined: false,
+        }
+    }
+}
+
+#[inline]
+#[total]
+fn is_ws(b: u8) -> bool {
+    b == 32 || b == 9 || b == 13
+}
+
+#[inline]
+#[total]
+fn hex_val(b: u8) -> Option<u32>
+    ensures { elim result [ Some v ↦ v < 16 | None ↦ ⊤ ] }
+{
+    if b >= 48 && b <= 57 {
+        Some((b - 48) as u32)
+    } else if b >= 65 && b <= 70 {
+        Some((b - 55) as u32)
+    } else if b >= 97 && b <= 102 {
+        Some((b - 87) as u32)
+    } else {
+        None
+    }
+}
+
+#[inline]
+#[total]
+fn parse_u16_hex(line: &[u8], pos: usize) -> Option<u32>
+    requires { pos + 4 ≤ length line.now }
+    ensures { elim result [ Some v ↦ v < 65536 | None ↦ ⊤ ] }
+{
+    let Some(h0) = hex_val(line[pos]) else {
+        return None;
+    };
+    let Some(h1) = hex_val(line[pos + 1]) else {
+        return None;
+    };
+    let Some(h2) = hex_val(line[pos + 2]) else {
+        return None;
+    };
+    let Some(h3) = hex_val(line[pos + 3]) else {
+        return None;
+    };
+    Some(h0 * 4096 + h1 * 256 + h2 * 16 + h3)
+}
+
+#[inline]
+#[total]
+fn push_utf8_scalar(cp: u32, out: &mut Vec<u8>)
+    requires { cp ≤ 1114111 }
+{
+    if cp < 128 {
+        out.push(cp as u8);
+    } else if cp < 2048 {
+        out.push((192 + cp / 64) as u8);
+        out.push((128 + cp % 64) as u8);
+    } else if cp < 65536 {
+        out.push((224 + cp / 4096) as u8);
+        out.push((128 + (cp / 64) % 64) as u8);
+        out.push((128 + cp % 64) as u8);
+    } else {
+        out.push((240 + cp / 262144) as u8);
+        out.push((128 + (cp / 4096) % 64) as u8);
+        out.push((128 + (cp / 64) % 64) as u8);
+        out.push((128 + cp % 64) as u8);
+    }
+}
+
+#[inline]
+#[total]
+fn hex_lower(n: u8) -> u8
+    requires { n < 16 }
+{
+    if n < 10 { 48 + n } else { 87 + n }
+}
+
+#[inline]
+#[total]
+fn copy_clean_json_span(buf: &[u8], out: &mut Vec<u8>)
+    requires { (k : ℕ) → k < length buf.now → spec_is_json_stop_byte (get_or buf.now k 0) ≡ false }
+    ensures val {
+        let r = specs.sanitize_span 0 buf.now in
+        (out.new ≡ out.old ++ r.0)
+        × (r.1 ≡ specs.zero_counts)
+    }
+    ensures no_leakage { specs.NoLeakage buf.now }
+{
+    out.extend_from_copies(buf);
+}
+
+#[total]
+fn json_escape_bytes(src: &[u8], use_simd: bool, out: &mut Vec<u8>) {
+    let mut i: usize = 0;
+    'esc: while i < src.len() {
+        if use_simd {
+            let stop = simd_find_next_json_delim(src, i);
+            if stop > i {
+                out.extend_from_copies(&src[i..stop]);
+                i = stop;
+                if i >= src.len() {
+                    break;
+                }
+            }
+        }
+        let b = src[i];
+        if b == 34 {
+            out.extend_from_copies(b"\\\"");
+        } else if b == 92 {
+            out.extend_from_copies(b"\\\\");
+        } else if b == 8 {
+            out.extend_from_copies(b"\\b");
+        } else if b == 12 {
+            out.extend_from_copies(b"\\f");
+        } else if b == 10 {
+            out.extend_from_copies(b"\\n");
+        } else if b == 13 {
+            out.extend_from_copies(b"\\r");
+        } else if b == 9 {
+            out.extend_from_copies(b"\\t");
+        } else if b < 32 {
+            out.extend_from_copies(b"\\u00");
+            out.push(hex_lower(b / 16));
+            out.push(hex_lower(b % 16));
+        } else {
+            out.push(b);
+        }
+        i += 1;
+    }
+}
+
+#[total]
+fn decode_json_string_body(
+    line: &[u8],
+    start: usize,
+    use_simd: bool,
+    decoded: &mut Vec<u8>,
+) -> Option<usize>
+    requires { start < length line.now × get_or line.now start 0 ≡ 34 }
+    ensures { elim result [ Some e ↦ start < e × e ≤ length line.now | None ↦ ⊤ ] }
+{
+    decoded.clear();
+    let mut i = start + 1;
+    'dec: while i < line.len() {
+        if use_simd {
+            let stop = simd_find_next_json_delim(line, i);
+            if stop > i {
+                decoded.extend_from_copies(&line[i..stop]);
+                i = stop;
+                if i >= line.len() {
+                    return None;
+                }
+            }
+        }
+        let b = line[i];
+        if b == 34 {
+            return Some(i + 1);
+        } else if b == 92 {
+            if line.len() - i < 2 {
+                return None;
+            }
+            let e = line[i + 1];
+            if e == 34 {
+                decoded.push(34);
+                i += 2;
+            } else if e == 92 {
+                decoded.push(92);
+                i += 2;
+            } else if e == 47 {
+                decoded.push(47);
+                i += 2;
+            } else if e == 98 {
+                decoded.push(8);
+                i += 2;
+            } else if e == 102 {
+                decoded.push(12);
+                i += 2;
+            } else if e == 110 {
+                decoded.push(10);
+                i += 2;
+            } else if e == 114 {
+                decoded.push(13);
+                i += 2;
+            } else if e == 116 {
+                decoded.push(9);
+                i += 2;
+            } else if e == 117 {
+                if line.len() - i < 6 {
+                    return None;
+                }
+                let Some(u1) = parse_u16_hex(line, i + 2) else {
+                    return None;
+                };
+                if u1 >= 55296 && u1 <= 56319 {
+                    if line.len() - i < 12 || line[i + 6] != 92 || line[i + 7] != 117 {
+                        return None;
+                    }
+                    let Some(u2) = parse_u16_hex(line, i + 8) else {
+                        return None;
+                    };
+                    if u2 < 56320 || u2 > 57343 {
+                        return None;
+                    }
+                    let cp = 65536 + (u1 - 55296) * 1024 + (u2 - 56320);
+                    push_utf8_scalar(cp, decoded);
+                    i += 12;
+                } else if u1 >= 56320 && u1 <= 57343 {
+                    return None;
+                } else {
+                    push_utf8_scalar(u1, decoded);
+                    i += 6;
+                }
+            } else {
+                return None;
+            }
+        } else if b < 32 {
+            return None;
+        } else {
+            decoded.push(b);
+            i += 1;
+        }
+    }
+    None
+}
+
+#[inline]
+#[total]
+fn skip_ws(line: &[u8], pos: usize) -> usize
+    requires { pos ≤ length line.now }
+    ensures { pos ≤ result × result ≤ length line.now }
+{
+    let mut i = pos;
+    'ws: while i < line.len() {
+        if !is_ws(line[i]) {
+            break;
+        }
+        i += 1;
+    }
+    i
+}
+
+#[total]
+fn parse_json_number(line: &[u8], start: usize) -> Option<usize>
+    requires { start < length line.now }
+    ensures { elim result [ Some e ↦ start < e × e ≤ length line.now | None ↦ ⊤ ] }
+{
+    let mut i = start;
+    if line[i] == 45 {
+        i += 1;
+        if i >= line.len() {
+            return None;
+        }
+    }
+    let first = line[i];
+    if first == 48 {
+        i += 1;
+    } else if first >= 49 && first <= 57 {
+        i += 1;
+        'int_digits: while i < line.len() {
+            if !is_digit(line[i]) {
+                break;
+            }
+            i += 1;
+        }
+    } else {
+        return None;
+    }
+    if i < line.len() && line[i] == 46 {
+        i += 1;
+        if i >= line.len() || !is_digit(line[i]) {
+            return None;
+        }
+        'frac_digits: while i < line.len() {
+            if !is_digit(line[i]) {
+                break;
+            }
+            i += 1;
+        }
+    }
+    if i < line.len() && (line[i] == 101 || line[i] == 69) {
+        i += 1;
+        if i < line.len() && (line[i] == 43 || line[i] == 45) {
+            i += 1;
+        }
+        if i >= line.len() || !is_digit(line[i]) {
+            return None;
+        }
+        'exp_digits: while i < line.len() {
+            if !is_digit(line[i]) {
+                break;
+            }
+            i += 1;
+        }
+    }
+    Some(i)
+}
+
+#[total]
+fn parse_json_string(
+    line: &[u8],
+    start: usize,
+    sanitize: bool,
+    use_simd: bool,
+    out: &mut Vec<u8>,
+    counts: &mut Counts,
+    decode_buf: &mut Vec<u8>,
+    san_buf: &mut Vec<u8>,
+) -> Option<usize>
+    requires { start < length line.now × get_or line.now start 0 ≡ 34 }
+    ensures { elim result [ Some e ↦ start < e × e ≤ length line.now | None ↦ ⊤ ] }
+{
+    let str_out_start = out.len();
+    out.push(34);
+    let mut i = start + 1;
+    let mut seg_start = i;
+
+    if use_simd && i < line.len() {
+        if sanitize {
+            let stop = simd_find_next_json_stop(line, i);
+            if stop < line.len() && line[stop] == 34 {
+                copy_clean_json_span(&line[seg_start..stop], out);
+                out.push(34);
+                return Some(stop + 1);
+            }
+            i = stop;
+        } else {
+            let stop = simd_find_next_json_delim(line, i);
+            if stop < line.len() && line[stop] == 34 {
+                out.extend_from_copies(&line[seg_start..stop + 1]);
+                return Some(stop + 1);
+            }
+            i = stop;
+        }
+    }
+
+    let mut local_counts = Counts::zero();
+    'str: while i < line.len() {
+        if use_simd {
+            let stop = simd_find_next_json_delim(line, i);
+            i = stop;
+            if i >= line.len() {
+                return None;
+            }
+        }
+        let b = line[i];
+        if b == 34 {
+            if sanitize {
+                let c = sanitize_span(0, &line[seg_start..i], out, use_simd);
+                local_counts.add_sat(c);
+            } else {
+                out.extend_from_copies(&line[seg_start..i]);
+            }
+            out.push(34);
+            counts.add_sat(local_counts);
+            return Some(i + 1);
+        } else if b == 92 {
+            if line.len() - i < 2 {
+                return None;
+            }
+            let e = line[i + 1];
+            if e == 34 || e == 92 || e == 47 || e == 98 || e == 102 || e == 110 || e == 114 || e == 116 {
+                if sanitize {
+                    let c = sanitize_span(0, &line[seg_start..i], out, use_simd);
+                    local_counts.add_sat(c);
+                } else {
+                    out.extend_from_copies(&line[seg_start..i]);
+                }
+                out.extend_from_copies(&line[i..i + 2]);
+                i += 2;
+                seg_start = i;
+            } else if e == 117 {
+                if sanitize {
+                    out.truncate(str_out_start);
+                    out.push(34);
+                    let Some(end_pos) = decode_json_string_body(line, start, use_simd, decode_buf) else {
+                        return None;
+                    };
+                    san_buf.clear();
+                    let c = sanitize_span(0, decode_buf, san_buf, use_simd);
+                    json_escape_bytes(san_buf, use_simd, out);
+                    out.push(34);
+                    counts.add_sat(c);
+                    return Some(end_pos);
+                } else {
+                    if line.len() - i < 6 {
+                        return None;
+                    }
+                    let Some(u1) = parse_u16_hex(line, i + 2) else {
+                        return None;
+                    };
+                    if u1 >= 55296 && u1 <= 56319 {
+                        if line.len() - i < 12 || line[i + 6] != 92 || line[i + 7] != 117 {
+                            return None;
+                        }
+                        let Some(u2) = parse_u16_hex(line, i + 8) else {
+                            return None;
+                        };
+                        if u2 < 56320 || u2 > 57343 {
+                            return None;
+                        }
+                        out.extend_from_copies(&line[seg_start..i + 12]);
+                        i += 12;
+                        seg_start = i;
+                    } else if u1 >= 56320 && u1 <= 57343 {
+                        return None;
+                    } else {
+                        out.extend_from_copies(&line[seg_start..i + 6]);
+                        i += 6;
+                        seg_start = i;
+                    }
+                }
+            } else {
+                return None;
+            }
+        } else if b < 32 {
+            return None;
+        } else {
+            i += 1;
+        }
+    }
+    None
+}
+
+#[total]
+fn sanitize_jsonl_line_with_scratch(
+    line: &[u8],
+    out: &mut Vec<u8>,
+    use_simd: bool,
+    decode_buf: &mut Vec<u8>,
+    san_buf: &mut Vec<u8>,
+) -> (bool, Counts) {
+    let out_start = out.len();
+    let utf8_ok = if use_simd {
+        is_valid_utf8_simd(line)
+    } else {
+        is_valid_utf8_scalar(line)
+    };
+    if !utf8_ok {
+        return (false, Counts::zero());
+    }
+
+    let mut stack = [0u8; MAX_JSON_DEPTH];
+    let mut depth: usize = 0;
+    let mut counts = Counts::zero();
+    let mut state: u8 = ST_VALUE;
+    let mut i: usize = 0;
+
+    'json: while i <= line.len() {
+        let ws_end = skip_ws(line, i);
+        if ws_end > i {
+            out.extend_from_copies(&line[i..ws_end]);
+            i = ws_end;
+        }
+
+        if state == ST_AFTER_VAL {
+            if depth == 0 {
+                if i == line.len() {
+                    out.push(10);
+                    return (true, counts);
+                } else {
+                    out.truncate(out_start);
+                    return (false, Counts::zero());
+                }
+            }
+            if i >= line.len() {
+                out.truncate(out_start);
+                return (false, Counts::zero());
+            }
+            let top = stack[depth - 1];
+            let b = line[i];
+            if top == CONT_OBJ {
+                if b == 44 {
+                    out.push(44);
+                    i += 1;
+                    state = ST_OBJ_KEY;
+                } else if b == 125 {
+                    out.push(125);
+                    depth -= 1;
+                    i += 1;
+                    state = ST_AFTER_VAL;
+                } else {
+                    out.truncate(out_start);
+                    return (false, Counts::zero());
+                }
+            } else if b == 44 {
+                out.push(44);
+                i += 1;
+                state = ST_VALUE;
+            } else if b == 93 {
+                out.push(93);
+                depth -= 1;
+                i += 1;
+                state = ST_AFTER_VAL;
+            } else {
+                out.truncate(out_start);
+                return (false, Counts::zero());
+            }
+        } else if state == ST_OBJ_KEY_OR_CLOSE || state == ST_OBJ_KEY {
+            if i >= line.len() {
+                out.truncate(out_start);
+                return (false, Counts::zero());
+            }
+            let b = line[i];
+            if state == ST_OBJ_KEY_OR_CLOSE && b == 125 {
+                if depth == 0 {
+                    out.truncate(out_start);
+                    return (false, Counts::zero());
+                }
+                out.push(125);
+                depth -= 1;
+                i += 1;
+                state = ST_AFTER_VAL;
+            } else if b == 34 {
+                let Some(after_key) =
+                    parse_json_string(line, i, false, use_simd, out, &mut counts, decode_buf, san_buf)
+                else {
+                    out.truncate(out_start);
+                    return (false, Counts::zero());
+                };
+                let colon_pos = skip_ws(line, after_key);
+                if colon_pos >= line.len() || line[colon_pos] != 58 {
+                    out.truncate(out_start);
+                    return (false, Counts::zero());
+                }
+                out.extend_from_copies(&line[after_key..colon_pos + 1]);
+                i = colon_pos + 1;
+                state = ST_VALUE;
+            } else {
+                out.truncate(out_start);
+                return (false, Counts::zero());
+            }
+        } else if state == ST_ARR_VAL_OR_CLOSE {
+            if i >= line.len() {
+                out.truncate(out_start);
+                return (false, Counts::zero());
+            }
+            if line[i] == 93 {
+                if depth == 0 {
+                    out.truncate(out_start);
+                    return (false, Counts::zero());
+                }
+                out.push(93);
+                depth -= 1;
+                i += 1;
+                state = ST_AFTER_VAL;
+            } else {
+                state = ST_VALUE;
+            }
+        } else {
+            if i >= line.len() {
+                out.truncate(out_start);
+                return (false, Counts::zero());
+            }
+            let b = line[i];
+            if b == 123 {
+                if depth >= MAX_JSON_DEPTH {
+                    out.truncate(out_start);
+                    return (false, Counts::zero());
+                }
+                out.push(123);
+                stack[depth] = CONT_OBJ;
+                depth += 1;
+                i += 1;
+                state = ST_OBJ_KEY_OR_CLOSE;
+            } else if b == 91 {
+                if depth >= MAX_JSON_DEPTH {
+                    out.truncate(out_start);
+                    return (false, Counts::zero());
+                }
+                out.push(91);
+                stack[depth] = CONT_ARR;
+                depth += 1;
+                i += 1;
+                state = ST_ARR_VAL_OR_CLOSE;
+            } else if b == 34 {
+                let Some(after_str) =
+                    parse_json_string(line, i, true, use_simd, out, &mut counts, decode_buf, san_buf)
+                else {
+                    out.truncate(out_start);
+                    return (false, Counts::zero());
+                };
+                i = after_str;
+                state = ST_AFTER_VAL;
+            } else if b == 116 {
+                if line.len() - i >= 4
+                    && line[i + 1] == 114
+                    && line[i + 2] == 117
+                    && line[i + 3] == 101
+                {
+                    out.extend_from_copies(&line[i..i + 4]);
+                    i += 4;
+                    state = ST_AFTER_VAL;
+                } else {
+                    out.truncate(out_start);
+                    return (false, Counts::zero());
+                }
+            } else if b == 102 {
+                if line.len() - i >= 5
+                    && line[i + 1] == 97
+                    && line[i + 2] == 108
+                    && line[i + 3] == 115
+                    && line[i + 4] == 101
+                {
+                    out.extend_from_copies(&line[i..i + 5]);
+                    i += 5;
+                    state = ST_AFTER_VAL;
+                } else {
+                    out.truncate(out_start);
+                    return (false, Counts::zero());
+                }
+            } else if b == 110 {
+                if line.len() - i >= 4
+                    && line[i + 1] == 117
+                    && line[i + 2] == 108
+                    && line[i + 3] == 108
+                {
+                    out.extend_from_copies(&line[i..i + 4]);
+                    i += 4;
+                    state = ST_AFTER_VAL;
+                } else {
+                    out.truncate(out_start);
+                    return (false, Counts::zero());
+                }
+            } else if b == 45 || is_digit(b) {
+                let Some(after_num) = parse_json_number(line, i) else {
+                    out.truncate(out_start);
+                    return (false, Counts::zero());
+                };
+                out.extend_from_copies(&line[i..after_num]);
+                i = after_num;
+                state = ST_AFTER_VAL;
+            } else {
+                out.truncate(out_start);
+                return (false, Counts::zero());
+            }
+        }
+    }
+    out.truncate(out_start);
+    (false, Counts::zero())
+}
+
+#[total]
+pub fn sanitize_jsonl_line(line: &[u8], out: &mut Vec<u8>, use_simd: bool) -> (bool, Counts) {
+    let mut decode_buf = Vec::new();
+    let mut san_buf = Vec::new();
+    sanitize_jsonl_line_with_scratch(line, out, use_simd, &mut decode_buf, &mut san_buf)
+}
+
+#[derive(Drop)]
+pub struct JsonlStreamGate {
+    pub pending_line: Vec<u8>,
+    pub decode_buf: Vec<u8>,
+    pub san_buf: Vec<u8>,
+    pub receipt: AuditReceipt,
+    pub use_simd: bool,
+    pub max_line_bytes: usize,
+    pub dropping_oversized: bool,
+}
+
+impl JsonlStreamGate {
+    #[total]
+    pub fn new(use_simd: bool) -> JsonlStreamGate
+        ensures {
+            (result.receipt.passed_records + result.receipt.quarantined_records ≡ result.receipt.total_records)
+            × (result.receipt.quarantined ≡ ltb 0 result.receipt.quarantined_records)
+            × (length result.pending_line ≤ result.max_line_bytes)
+        }
+    {
+        JsonlStreamGate::new_with_limit(use_simd, DEFAULT_MAX_LINE_BYTES)
+    }
+
+    #[total]
+    pub fn new_with_limit(use_simd: bool, max_line_bytes: usize) -> JsonlStreamGate
+        ensures {
+            (result.receipt.passed_records + result.receipt.quarantined_records ≡ result.receipt.total_records)
+            × (result.receipt.quarantined ≡ ltb 0 result.receipt.quarantined_records)
+            × (length result.pending_line ≤ result.max_line_bytes)
+        }
+    {
+        JsonlStreamGate {
+            pending_line: Vec::new(),
+            decode_buf: Vec::new(),
+            san_buf: Vec::new(),
+            receipt: AuditReceipt::zero(),
+            use_simd,
+            max_line_bytes,
+            dropping_oversized: false,
+        }
+    }
+
+    #[total]
+    fn record_quarantined(&mut self)
+        requires {
+            (self.old.receipt.passed_records + self.old.receipt.quarantined_records ≡ self.old.receipt.total_records)
+            × (self.old.receipt.quarantined ≡ ltb 0 self.old.receipt.quarantined_records)
+        }
+        ensures {
+            (self.new.receipt.passed_records + self.new.receipt.quarantined_records ≡ self.new.receipt.total_records)
+            × (self.new.receipt.quarantined ≡ ltb 0 self.new.receipt.quarantined_records)
+            × (self.new.pending_line ≡ self.old.pending_line)
+            × (self.new.max_line_bytes ≡ self.old.max_line_bytes)
+            × (self.new.dropping_oversized ≡ self.old.dropping_oversized)
+        }
+    {
+        if self.receipt.total_records < u64::MAX {
+            self.receipt.total_records += 1;
+            self.receipt.quarantined_records += 1;
+            self.receipt.quarantined = true;
+        }
+    }
+
+    #[total]
+    fn record_line(&mut self, line: &[u8], out: &mut Vec<u8>)
+        requires {
+            (self.old.receipt.passed_records + self.old.receipt.quarantined_records ≡ self.old.receipt.total_records)
+            × (self.old.receipt.quarantined ≡ ltb 0 self.old.receipt.quarantined_records)
+        }
+        ensures {
+            (self.new.receipt.passed_records + self.new.receipt.quarantined_records ≡ self.new.receipt.total_records)
+            × (self.new.receipt.quarantined ≡ ltb 0 self.new.receipt.quarantined_records)
+            × (self.new.pending_line ≡ self.old.pending_line)
+            × (self.new.max_line_bytes ≡ self.old.max_line_bytes)
+            × (self.new.dropping_oversized ≡ self.old.dropping_oversized)
+        }
+    {
+        let (ok, c) = sanitize_jsonl_line_with_scratch(
+            line,
+            out,
+            self.use_simd,
+            &mut self.decode_buf,
+            &mut self.san_buf,
+        );
+        if self.receipt.total_records < u64::MAX {
+            self.receipt.total_records += 1;
+            if ok {
+                self.receipt.passed_records += 1;
+                self.receipt.secret_redactions = sat_add_u64(self.receipt.secret_redactions, c.secret);
+                self.receipt.card_redactions = sat_add_u64(self.receipt.card_redactions, c.card);
+                self.receipt.email_redactions = sat_add_u64(self.receipt.email_redactions, c.email);
+                self.receipt.ssn_redactions = sat_add_u64(self.receipt.ssn_redactions, c.ssn);
+                self.receipt.ip_redactions = sat_add_u64(self.receipt.ip_redactions, c.ip);
+            } else {
+                self.receipt.quarantined_records += 1;
+                self.receipt.quarantined = true;
+            }
+        }
+    }
+
+    #[total]
+    fn record_pending_line(&mut self, out: &mut Vec<u8>)
+        requires {
+            (self.old.receipt.passed_records + self.old.receipt.quarantined_records ≡ self.old.receipt.total_records)
+            × (self.old.receipt.quarantined ≡ ltb 0 self.old.receipt.quarantined_records)
+        }
+        ensures {
+            (self.new.receipt.passed_records + self.new.receipt.quarantined_records ≡ self.new.receipt.total_records)
+            × (self.new.receipt.quarantined ≡ ltb 0 self.new.receipt.quarantined_records)
+            × (self.new.pending_line ≡ [])
+            × (self.new.max_line_bytes ≡ self.old.max_line_bytes)
+            × (self.new.dropping_oversized ≡ self.old.dropping_oversized)
+        }
+    {
+        let (ok, c) = sanitize_jsonl_line_with_scratch(
+            &self.pending_line,
+            out,
+            self.use_simd,
+            &mut self.decode_buf,
+            &mut self.san_buf,
+        );
+        self.pending_line.clear();
+        if self.receipt.total_records < u64::MAX {
+            self.receipt.total_records += 1;
+            if ok {
+                self.receipt.passed_records += 1;
+                self.receipt.secret_redactions = sat_add_u64(self.receipt.secret_redactions, c.secret);
+                self.receipt.card_redactions = sat_add_u64(self.receipt.card_redactions, c.card);
+                self.receipt.email_redactions = sat_add_u64(self.receipt.email_redactions, c.email);
+                self.receipt.ssn_redactions = sat_add_u64(self.receipt.ssn_redactions, c.ssn);
+                self.receipt.ip_redactions = sat_add_u64(self.receipt.ip_redactions, c.ip);
+            } else {
+                self.receipt.quarantined_records += 1;
+                self.receipt.quarantined = true;
+            }
+        }
+    }
+
+    #[total]
+    pub fn push_chunk(&mut self, chunk: &[u8], out: &mut Vec<u8>)
+        requires {
+            (self.old.receipt.passed_records + self.old.receipt.quarantined_records ≡ self.old.receipt.total_records)
+            × (self.old.receipt.quarantined ≡ ltb 0 self.old.receipt.quarantined_records)
+            × (length self.old.pending_line ≤ self.old.max_line_bytes)
+        }
+        ensures {
+            (self.new.receipt.passed_records + self.new.receipt.quarantined_records ≡ self.new.receipt.total_records)
+            × (self.new.receipt.quarantined ≡ ltb 0 self.new.receipt.quarantined_records)
+            × (length self.new.pending_line ≤ self.new.max_line_bytes)
+            × (self.new.max_line_bytes ≡ self.old.max_line_bytes)
+        }
+    {
+        self.receipt.total_bytes = sat_add_u64(self.receipt.total_bytes, chunk.len() as u64);
+        let mut start: usize = 0;
+        let mut i: usize = 0;
+        'lines: while i < chunk.len() {
+            if chunk[i] == 10 {
+                if self.dropping_oversized {
+                    self.dropping_oversized = false;
+                    self.record_quarantined();
+                } else {
+                    let seg_len = i - start;
+                    let rem = self.max_line_bytes - self.pending_line.len();
+                    if seg_len > rem {
+                        self.pending_line.clear();
+                        self.record_quarantined();
+                    } else if self.pending_line.is_empty() {
+                        self.record_line(&chunk[start..i], out);
+                    } else {
+                        self.pending_line.extend_from_copies(&chunk[start..i]);
+                        self.record_pending_line(out);
+                    }
+                }
+                start = i + 1;
+            }
+            i += 1;
+        }
+        if start < chunk.len() && !self.dropping_oversized {
+            let tail_len = chunk.len() - start;
+            let rem = self.max_line_bytes - self.pending_line.len();
+            if tail_len > rem {
+                self.pending_line.clear();
+                self.dropping_oversized = true;
+            } else {
+                self.pending_line.extend_from_copies(&chunk[start..]);
+            }
+        }
+    }
+
+    #[total]
+    pub fn finish(&mut self, out: &mut Vec<u8>)
+        requires {
+            (self.old.receipt.passed_records + self.old.receipt.quarantined_records ≡ self.old.receipt.total_records)
+            × (self.old.receipt.quarantined ≡ ltb 0 self.old.receipt.quarantined_records)
+            × (length self.old.pending_line ≤ self.old.max_line_bytes)
+        }
+        ensures {
+            (self.new.receipt.passed_records + self.new.receipt.quarantined_records ≡ self.new.receipt.total_records)
+            × (self.new.receipt.quarantined ≡ ltb 0 self.new.receipt.quarantined_records)
+            × (self.new.pending_line ≡ [])
+            × (self.new.dropping_oversized ≡ false)
+        }
+    {
+        if self.dropping_oversized {
+            self.dropping_oversized = false;
+            self.pending_line.clear();
+            self.record_quarantined();
+        } else if !self.pending_line.is_empty() {
+            self.record_pending_line(out);
+        }
+    }
+}
+
+#[total]
+pub fn push_u64_decimal(mut n: u64, out: &mut Vec<u8>) {
+    if n == 0 {
+        out.push(48);
+        return;
+    }
+    let mut digits = [0u8; 20];
+    let mut len: usize = 0;
+    'div: while n > 0 && len < 20 {
+        digits[len] = (n % 10) as u8 + 48;
+        n /= 10;
+        len += 1;
+    }
+    let mut k = len;
+    'rev: while k > 0 {
+        k -= 1;
+        out.push(digits[k]);
+    }
+}
+
+#[total]
+pub fn format_receipt_json(r: &AuditReceipt, out: &mut Vec<u8>) {
+    out.extend_from_copies(b"{\"status\":\"");
+    if r.quarantined {
+        out.extend_from_copies(b"QUARANTINE");
+    } else {
+        out.extend_from_copies(b"PASS");
+    }
+    out.extend_from_copies(b"\",\"total_bytes\":");
+    push_u64_decimal(r.total_bytes, out);
+    out.extend_from_copies(b",\"total_records\":");
+    push_u64_decimal(r.total_records, out);
+    out.extend_from_copies(b",\"passed_records\":");
+    push_u64_decimal(r.passed_records, out);
+    out.extend_from_copies(b",\"quarantined_records\":");
+    push_u64_decimal(r.quarantined_records, out);
+    out.extend_from_copies(b",\"redactions\":{\"secret\":");
+    push_u64_decimal(r.secret_redactions, out);
+    out.extend_from_copies(b",\"card\":");
+    push_u64_decimal(r.card_redactions, out);
+    out.extend_from_copies(b",\"email\":");
+    push_u64_decimal(r.email_redactions, out);
+    out.extend_from_copies(b",\"ssn\":");
+    push_u64_decimal(r.ssn_redactions, out);
+    out.extend_from_copies(b",\"ip\":");
+    push_u64_decimal(r.ip_redactions, out);
+    out.extend_from_copies(b"}}\n");
+}

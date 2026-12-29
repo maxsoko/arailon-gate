@@ -1,0 +1,14 @@
+# Bazel convenience symlinks & build outputs
+/bazel-*
+
+# Compiled binaries
+/bin/
+
+# Generated benchmark corpora & Rust build artifacts
+/bench/corpus_*.jsonl
+/bench/*/target/
+
+# Python & OS artifacts
+__pycache__/
+*.py[cod]
+.DS_Store

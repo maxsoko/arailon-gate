@@ -1,0 +1,686 @@
+from Prim.Native.Nat use min, suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.detectors.specs.Chars use
+    KIND_NONE, MAX_TOKEN_LEN, OVERLAP_WINDOW, is_alnum, is_trigger_byte, left_ok, right_ok, tag_of
+from Rattle.detectors.specs.Detect use detect_at, detect_len
+from Rattle.detectors.specs.Lemmas.Bounds use detect_props, detect_zero_of_no_trigger, split_bool
+from Rattle.simd_scan.specs use is_json_stop_byte
+from Rattle.detectors.specs.Lemmas.NonLeak use
+    detect_none_in_tag, detect_prefix_monotone, detect_wall_left, detect_wall_right,
+    detect_zero_not_alnum, tag_last_93, tag_len_pos, tag_tail_eq
+from Rattle.detectors.specs.Lemmas.Window use detect_local_prefix, detect_prepend, detect_shift
+from Rattle.sanitizer.specs.Span use
+    CountsSpec, NoLeakage, add_counts, bump_kind, concat_chunks, prev_at, sanitize_go,
+    sanitize_prefix, sanitize_span, stream_chunks_go, stream_step, zero_counts
+from native.Bool use ltb
+from native.List use
+    drop, drop-append_of_le, drop-drop, drop-eq-get_or-cons, drop-length, get_or, get_or-append,
+    get_or-append_right, get_or-drop, get_or-take, get_or_irrel, length, length-append,
+    length-drop, length-take, length-take_of_le, take, take-append-drop, take-length, take-suc
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- =========================================================================
+-- PART 1: CHUNK-BOUNDARY EQUIVALENCE
+-- =========================================================================
+
+add_counts_zero_l : (c : CountsSpec) → add_counts zero_counts c ≡ c
+add_counts_zero_l c = grind
+
+add_counts_zero_r : (c : CountsSpec) → add_counts c zero_counts ≡ c
+add_counts_zero_r c = grind
+
+add_counts_bump_l : (a b : CountsSpec) (k : ℕ) →
+    add_counts (bump_kind a k) b ≡ bump_kind (add_counts a b) k
+add_counts_bump_l a b k = grind
+
+pub sanitize_go_fuel : (f1 f2 : ℕ) (buf : List ℕ) (pos prev stop_at : ℕ) →
+    stop_at - pos ≤ f1 →
+    stop_at - pos ≤ f2 →
+    sanitize_go f1 buf pos prev stop_at ≡ sanitize_go f2 buf pos prev stop_at
+sanitize_go_fuel zero zero _ _ _ _ _ _ = refl
+sanitize_go_fuel zero (suc _) buf pos prev stop_at h1 _ =
+    let ge : stop_at ≤ pos = omega only h1 in
+    grind only ge
+sanitize_go_fuel (suc _) zero buf pos prev stop_at _ h2 =
+    let ge : stop_at ≤ pos = omega only h2 in
+    grind only ge
+sanitize_go_fuel (suc k1) (suc k2) buf pos prev stop_at h1 h2 =
+    elim (split_bool (ltb pos stop_at)) [
+      | inr hge ↦ grind only hge
+      | inl hlt ↦
+          let m = detect_at prev buf pos in
+          elim (split_bool (ltb 0 m.1)) [
+            | inr hm ↦
+                let ih = sanitize_go_fuel k1 k2 buf (pos + 1) (get_or buf pos 0) stop_at
+                           (grind only (h1, hlt)) (grind only (h2, hlt))
+                in
+                grind only (hlt, hm, ih)
+            | inl hm ↦
+                let ih = sanitize_go_fuel k1 k2 buf (pos + m.1) (get_or buf (pos + m.1 - 1) 0) stop_at
+                           (grind only (h1, hlt, hm)) (grind only (h2, hlt, hm))
+                in
+                grind only (hlt, hm, ih)
+          ]
+    ]
+
+pub sanitize_go_end_ge : (fuel : ℕ) (buf : List ℕ) (pos prev stop_at : ℕ) →
+    pos ≤ (sanitize_go fuel buf pos prev stop_at).1
+sanitize_go_end_ge zero _ _ _ _ = omega
+sanitize_go_end_ge (suc k) buf pos prev stop_at =
+    elim (split_bool (ltb pos stop_at)) [
+      | inr hge ↦ grind only hge
+      | inl hlt ↦
+          let m = detect_at prev buf pos in
+          elim (split_bool (ltb 0 m.1)) [
+            | inr hm ↦
+                let ih = sanitize_go_end_ge k buf (pos + 1) (get_or buf pos 0) stop_at in
+                grind only (hlt, hm, ih)
+            | inl hm ↦
+                let ih = sanitize_go_end_ge k buf (pos + m.1) (get_or buf (pos + m.1 - 1) 0) stop_at in
+                grind only (hlt, hm, ih)
+          ]
+    ]
+
+pub sanitize_go_end_le : (fuel : ℕ) (buf : List ℕ) (pos prev stop_at : ℕ) →
+    pos ≤ length buf →
+    stop_at ≤ length buf →
+    (sanitize_go fuel buf pos prev stop_at).1 ≤ length buf
+sanitize_go_end_le zero _ _ _ _ hpl _ = hpl
+sanitize_go_end_le (suc k) buf pos prev stop_at hpl hsl =
+    elim (split_bool (ltb pos stop_at)) [
+      | inr hge ↦ grind only (hge, hpl)
+      | inl hlt ↦
+          let m = detect_at prev buf pos in
+          let dp = detect_props prev buf pos in
+          elim (split_bool (ltb 0 m.1)) [
+            | inr hm ↦
+                let ih = sanitize_go_end_le k buf (pos + 1) (get_or buf pos 0) stop_at (grind only (hlt, hsl)) hsl in
+                grind only (hlt, hm, ih)
+            | inl hm ↦
+                let hnext : pos + m.1 ≤ length buf = (dp.2 (grind only hm)).2 in
+                let ih = sanitize_go_end_le k buf (pos + m.1) (get_or buf (pos + m.1 - 1) 0) stop_at hnext hsl in
+                grind only (hlt, hm, ih)
+          ]
+    ]
+
+pub sanitize_go_shift : (fuel : ℕ) (buf : List ℕ) (s pos prev stop_at : ℕ) →
+    s ≤ length buf →
+    let r1 = sanitize_go fuel (drop s buf) pos prev stop_at in
+    let r2 = sanitize_go fuel buf (s + pos) prev (s + stop_at) in
+    (r1.0 ≡ r2.0) × (s + r1.1 ≡ r2.1) × (r1.2 ≡ r2.2) × (r1.3 ≡ r2.3)
+sanitize_go_shift zero _ _ _ _ _ _ = (refl, refl, refl, refl)
+sanitize_go_shift (suc k) buf s pos prev stop_at hs =
+    elim (split_bool (ltb pos stop_at)) [
+      | inr hge ↦
+          let hge2 : ltb (s + pos) (s + stop_at) ≡ false = grind only hge in
+          (grind only (hge, hge2), grind only (hge, hge2), grind only (hge, hge2), grind only (hge, hge2))
+      | inl hlt ↦
+          let hlt2 : ltb (s + pos) (s + stop_at) ≡ true = grind only hlt in
+          let dm = detect_shift prev buf s pos hs in
+          let m = detect_at prev (drop s buf) pos in
+          elim (split_bool (ltb 0 m.1)) [
+            | inr hm ↦
+                let gb = get_or-drop s buf pos 0 in
+                let ih = sanitize_go_shift k buf s (pos + 1) (get_or buf (s + pos) 0) stop_at hs in
+                let peq : s + (pos + 1) ≡ (s + pos) + 1 = omega in
+                (grind only (hlt, hlt2, dm, hm, gb, peq, ih.0),
+                 grind only (hlt, hlt2, dm, hm, gb, peq, ih.1),
+                 grind only (hlt, hlt2, dm, hm, gb, peq, ih.2),
+                 grind only (hlt, hlt2, dm, hm, gb, peq, ih.3))
+            | inl hm ↦
+                let gb : get_or (drop s buf) (pos + m.1 - 1) 0 ≡ get_or buf (s + pos + m.1 - 1) 0 =
+                  get_or-drop s buf (pos + m.1 - 1) 0 ∙ ap (λ idx. get_or buf idx 0) (grind only hm)
+                in
+                let ih = sanitize_go_shift k buf s (pos + m.1) (get_or buf (s + pos + m.1 - 1) 0) stop_at hs in
+                let peq : s + (pos + m.1) ≡ (s + pos) + m.1 = omega in
+                (grind only (hlt, hlt2, dm, hm, gb, peq, ih.0),
+                 grind only (hlt, hlt2, dm, hm, gb, peq, ih.1),
+                 grind only (hlt, hlt2, dm, hm, gb, peq, ih.2),
+                 grind only (hlt, hlt2, dm, hm, gb, peq, ih.3))
+          ]
+    ]
+
+pub sanitize_go_split : (f1 f2 : ℕ) (buf : List ℕ) (pos prev stop1 stop2 : ℕ) →
+    stop1 ≤ stop2 →
+    stop1 - pos ≤ f1 →
+    stop2 - pos ≤ f2 →
+    let r1 = sanitize_go f1 buf pos prev stop1 in
+    let r2 = sanitize_go f2 buf r1.1 r1.2 stop2 in
+    let rf = sanitize_go f2 buf pos prev stop2 in
+    (rf.0 ≡ r1.0 ++ r2.0)
+    × (rf.1 ≡ r2.1)
+    × (rf.2 ≡ r2.2)
+    × (rf.3 ≡ add_counts r1.3 r2.3)
+sanitize_go_split zero f2 buf pos prev stop1 stop2 _ _ _ =
+    let r2 = sanitize_go f2 buf pos prev stop2 in
+    (refl, refl, refl, sym (add_counts_zero_l r2.3))
+sanitize_go_split (suc k1) zero buf pos prev stop1 stop2 hs12 _ hf2 =
+    let hge : ltb pos stop1 ≡ false = grind only (hs12, hf2) in
+    (grind only hge, grind only hge, grind only hge, grind only hge)
+sanitize_go_split (suc k1) (suc k2) buf pos prev stop1 stop2 hs12 hf1 hf2 =
+    elim (split_bool (ltb pos stop1)) [
+      | inr hge ↦
+          let r2 = sanitize_go (suc k2) buf pos prev stop2 in
+          let az = sym (add_counts_zero_l r2.3) in
+          (grind only hge, grind only hge, grind only hge, grind only (hge, az))
+      | inl hlt ↦
+          let hlt2 : ltb pos stop2 ≡ true = grind only (hlt, hs12) in
+          let m = detect_at prev buf pos in
+          elim (split_bool (ltb 0 m.1)) [
+            | inr hm ↦
+                let b = get_or buf pos 0 in
+                let r1_rest = sanitize_go k1 buf (pos + 1) b stop1 in
+                let ih = sanitize_go_split k1 k2 buf (pos + 1) b stop1 stop2 hs12 (grind only (hlt, hf1)) (grind only (hlt, hs12, hf2)) in
+                let r1_ge : pos + 1 ≤ r1_rest.1 = sanitize_go_end_ge k1 buf (pos + 1) b stop1 in
+                let feq = sanitize_go_fuel k2 (suc k2) buf r1_rest.1 r1_rest.2 stop2
+                            (grind only (r1_ge, hlt, hs12, hf2)) (grind only (r1_ge, hlt, hs12, hf2))
+                in
+                (grind only (hlt, hlt2, hm, ih.0, feq),
+                 grind only (hlt, hlt2, hm, ih.1, feq),
+                 grind only (hlt, hlt2, hm, ih.2, feq),
+                 grind only (hlt, hlt2, hm, ih.3, feq))
+            | inl hm ↦
+                let npos = pos + m.1 in
+                let nprev = get_or buf (pos + m.1 - 1) 0 in
+                let r1_rest = sanitize_go k1 buf npos nprev stop1 in
+                let ih = sanitize_go_split k1 k2 buf npos nprev stop1 stop2 hs12 (grind only (hlt, hm, hf1)) (grind only (hlt, hs12, hm, hf2)) in
+                let r1_ge : npos ≤ r1_rest.1 = sanitize_go_end_ge k1 buf npos nprev stop1 in
+                let feq = sanitize_go_fuel k2 (suc k2) buf r1_rest.1 r1_rest.2 stop2
+                            (grind only (r1_ge, hlt, hs12, hm, hf2)) (grind only (r1_ge, hlt, hs12, hm, hf2))
+                in
+                let r2_k2 = sanitize_go k2 buf r1_rest.1 r1_rest.2 stop2 in
+                let aa = append_assoc (tag_of m.0) r1_rest.0 r2_k2.0 in
+                let ab = add_counts_bump_l r1_rest.3 r2_k2.3 m.0 in
+                (grind only (hlt, hlt2, hm, ih.0, feq, aa),
+                 grind only (hlt, hlt2, hm, ih.1, feq),
+                 grind only (hlt, hlt2, hm, ih.2, feq),
+                 grind only (hlt, hlt2, hm, ih.3, feq, ab))
+          ]
+    ]
+
+pub sanitize_go_local_prefix : (fuel : ℕ) (a b : List ℕ) (pos prev stop_at : ℕ) →
+    stop_at + OVERLAP_WINDOW ≤ length a →
+    sanitize_go fuel (a ++ b) pos prev stop_at ≡ sanitize_go fuel a pos prev stop_at
+sanitize_go_local_prefix zero _ _ _ _ _ _ = refl
+sanitize_go_local_prefix (suc k) a b pos prev stop_at hloc =
+    elim (split_bool (ltb pos stop_at)) [
+      | inr hge ↦ grind only hge
+      | inl hlt ↦
+          let dm = detect_local_prefix prev a b pos (grind only (hlt, hloc)) in
+          let m = detect_at prev a pos in
+          let dp = detect_props prev a pos in
+          elim (split_bool (ltb 0 m.1)) [
+            | inr hm ↦
+                let gb = get_or-append a b 0 pos (grind only (hlt, hloc)) in
+                let ih = sanitize_go_local_prefix k a b (pos + 1) (get_or a pos 0) stop_at hloc in
+                grind only (hlt, dm, hm, gb, ih)
+            | inl hm ↦
+                let gb = get_or-append a b 0 (pos + m.1 - 1) (grind only (hlt, hloc, dp.0, hm)) in
+                let ih = sanitize_go_local_prefix k a b (pos + m.1) (get_or a (pos + m.1 - 1) 0) stop_at hloc in
+                grind only (hlt, dm, hm, gb, ih)
+          ]
+    ]
+
+pub stream_chunks_go_equiv : (prev : ℕ) (pending : List ℕ) (chunks : List (List ℕ)) →
+    stream_chunks_go prev pending chunks ≡ sanitize_span prev (pending ++ concat_chunks chunks)
+stream_chunks_go_equiv prev pending [] =
+    let en = append-nil pending in
+    grind only en
+stream_chunks_go_equiv prev pending (c ∷ rest) =
+    let buf = pending ++ c in
+    let tail_in = concat_chunks rest in
+    let full = buf ++ tail_in in
+    let assoc_in : pending ++ (c ++ tail_in) ≡ full = sym (append_assoc pending c tail_in) in
+    elim (split_bool (ltb OVERLAP_WINDOW (length buf))) [
+      | inr hsmall ↦
+          let ih = stream_chunks_go_equiv prev buf rest in
+          let az = add_counts_zero_l (sanitize_span prev full).1 in
+          grind only (hsmall, assoc_in, ih, az)
+      | inl hbig ↦
+          let stop_at = length buf - OVERLAP_WINDOW in
+          let la = length-append buf tail_in in
+          let r_buf = sanitize_prefix prev buf stop_at in
+          let loc : sanitize_prefix prev full stop_at ≡ r_buf =
+            sanitize_go_local_prefix stop_at buf tail_in 0 prev stop_at (grind only hbig)
+          in
+          let r1_le_buf : r_buf.1 ≤ length buf =
+            sanitize_go_end_le stop_at buf 0 prev stop_at omega (grind only hbig)
+          in
+          let r1_le_full : r_buf.1 ≤ length full = grind only (r1_le_buf, la) in
+          let sp = sanitize_go_split stop_at (length full) full 0 prev stop_at (length full)
+                     (grind only (hbig, la)) omega omega
+          in
+          let sh = sanitize_go_shift (length full) full r_buf.1 0 r_buf.2 (length full - r_buf.1) r1_le_full in
+          let ld = length-drop r_buf.1 full in
+          let feq = sanitize_go_fuel (length (drop r_buf.1 full)) (length full) (drop r_buf.1 full) 0 r_buf.2 (length (drop r_buf.1 full))
+                      omega (grind only ld)
+          in
+          let da = drop-append_of_le r_buf.1 buf tail_in r1_le_buf in
+          let ih = stream_chunks_go_equiv r_buf.2 (drop r_buf.1 buf) rest in
+          let tail_eq : stream_chunks_go r_buf.2 (drop r_buf.1 buf) rest ≡ sanitize_span r_buf.2 (drop r_buf.1 full) =
+            ih ∙ ap (sanitize_span r_buf.2) (sym da)
+          in
+          let r2_full = sanitize_go (length full) full r_buf.1 r_buf.2 (length full) in
+          let drop_eq0 : (sanitize_span r_buf.2 (drop r_buf.1 full)).0 ≡ r2_full.0 =
+            grind only (feq, ld, sh.0, r1_le_full)
+          in
+          let drop_eq1 : (sanitize_span r_buf.2 (drop r_buf.1 full)).1 ≡ r2_full.3 =
+            grind only (feq, ld, sh.3, r1_le_full)
+          in
+          grind only (hbig, assoc_in, loc, sp.0, sp.3, tail_eq, drop_eq0, drop_eq1)
+    ]
+
+-- Mandatory Theorem: Chunk-Boundary Equivalence across arbitrary chunk splits
+pub stream_chunks_equiv : (chunks : List (List ℕ)) →
+    stream_chunks_go 0 [] chunks ≡ sanitize_span 0 (concat_chunks chunks)
+stream_chunks_equiv chunks = stream_chunks_go_equiv 0 [] chunks
+
+-- =========================================================================
+-- PART 2: NON-LEAKAGE POSTCONDITION
+-- =========================================================================
+
+abbrev RawClean : (buf : List ℕ) (s pos prev : ℕ) → Type 0
+RawClean buf s pos prev =
+    (s ≤ pos)
+    × (pos ≤ length buf)
+    × (((s ≡ 0) × (s ≡ pos → prev ≡ 0))
+       ⊎ ((0 < s) × (s < length buf → is_alnum (get_or buf s 0) ≡ false)))
+    × (s < pos → prev ≡ get_or buf (pos - 1) 0)
+    × ((q : ℕ) → s ≤ q → q < pos → (s < q ⊎ s ≡ 0) →
+        detect_len (cond (ltb 0 q) (get_or buf (q - 1) 0) 0) buf q ≡ 0)
+
+no_leak_subst : {a b : List ℕ} → a ≡ b → NoLeakage b → NoLeakage a
+no_leak_subst eq nl = rw eq nl
+
+det_len_eq : {pv1 pv2 : ℕ} {b1 b2 : List ℕ} {p1 p2 : ℕ} →
+    pv1 ≡ pv2 → b1 ≡ b2 → p1 ≡ p2 →
+    detect_len pv1 b1 p1 ≡ detect_len pv2 b2 p2
+det_len_eq e1 e2 e3 = rw e1 (rw e2 (rw e3 refl))
+
+cond_ltb_pos : (n a : ℕ) → 0 < n → a ≡ cond (ltb 0 n) a 0
+cond_ltb_pos n a h = grind only h
+
+prev_at_append_gt : (a b : List ℕ) (p : ℕ) →
+    length a < p →
+    prev_at (a ++ b) p ≡ prev_at b (p - length a)
+prev_at_append_gt a b p h =
+    let g1 = get_or-append_right a b 0 (p - 1) (omega only h) in
+    grind only (h, g1)
+
+take_drop_snoc : (buf : List ℕ) (s pos : ℕ) →
+    s ≤ pos →
+    pos < length buf →
+    take (pos - s) (drop s buf) ++ (get_or buf pos 0 ∷ []) ≡ take (pos + 1 - s) (drop s buf)
+take_drop_snoc buf s pos hsp hlt =
+    let ld = length-drop s buf in
+    let h_in : pos - s < length (drop s buf) = grind only (hsp, hlt, ld) in
+    let ts = take-suc (drop s buf) (pos - s) 0 h_in in
+    let gd = get_or-drop s buf (pos - s) 0 in
+    let peq : s + (pos - s) ≡ pos = omega only hsp in
+    let seq : suc (pos - s) ≡ pos + 1 - s = omega only hsp in
+    let geq : get_or (drop s buf) (pos - s) 0 ≡ get_or buf pos 0 =
+      gd ∙ ap (λ idx. get_or buf idx 0) peq
+    in
+    ap (λ x. take (pos - s) (drop s buf) ++ (x ∷ [])) (sym geq)
+      ∙ sym ts
+      ∙ ap (λ n. take n (drop s buf)) seq
+
+take_drop_append_drop : (buf : List ℕ) (s pos : ℕ) →
+    s ≤ pos →
+    take (pos - s) (drop s buf) ++ drop pos buf ≡ drop s buf
+take_drop_append_drop buf s pos hsp =
+    let dd = drop-drop (pos - s) s buf in
+    let peq : s + (pos - s) ≡ pos = omega only hsp in
+    let td = take-append-drop (pos - s) (drop s buf) in
+    grind only (dd, peq, td)
+
+no_leak_drop_clean : (buf : List ℕ) (s pos prev : ℕ) →
+    pos ≡ length buf →
+    RawClean buf s pos prev →
+    NoLeakage (drop s buf)
+no_leak_drop_clean buf s pos prev peq rc p hp =
+    let ld = length-drop s buf in
+    let sp_lt : s + p < length buf = grind only (hp, ld, rc.0, rc.1) in
+    let c0 : (p ≡ 0) ⊎ (0 < p) = omega in
+    elim c0 [
+      | inl p0 ↦
+          elim rc.2 [
+            | inl (s0, _) ↦
+                let d0 = rc.4 0 (omega only s0) (omega only (s0, sp_lt, peq)) (inr s0) in
+                let sh : detect_len 0 (drop s buf) 0 ≡ detect_len 0 buf (s + 0) =
+                  ap (λ r. r.1) (detect_shift 0 buf s 0 (omega only (rc.0, rc.1)))
+                in
+                let pv0 : prev_at (drop s buf) p ≡ 0 = grind only p0 in
+                let s0_eq : s + 0 ≡ 0 = omega only s0 in
+                det_len_eq pv0 refl p0 ∙ sh ∙ ap (λ x. detect_len 0 buf x) s0_eq ∙ d0
+            | inr (spos, hna) ↦
+                let na : is_alnum (get_or (drop s buf) 0 0) ≡ false =
+                  let gd = get_or-drop s buf 0 0 in
+                  grind only (gd, hna (omega only (sp_lt, p0)))
+                in
+                let z = detect_zero_not_alnum (prev_at (drop s buf) 0) (drop s buf) 0 na in
+                rw p0 z
+          ]
+      | inr ppos ↦
+          let pv_eq : prev_at (drop s buf) p ≡ get_or buf (s + p - 1) 0 =
+            let gd = get_or-drop s buf (p - 1) 0 in
+            grind only (ppos, gd)
+          in
+          let sh : detect_len (get_or buf (s + p - 1) 0) (drop s buf) p
+                   ≡ detect_len (get_or buf (s + p - 1) 0) buf (s + p) =
+            ap (λ r. r.1) (detect_shift (get_or buf (s + p - 1) 0) buf s p (omega only (rc.0, rc.1)))
+          in
+          let d0 = rc.4 (s + p) omega (omega only (sp_lt, peq)) (inl (omega only ppos)) in
+          let pv_d0 : get_or buf (s + p - 1) 0 ≡ cond (ltb 0 (s + p)) (get_or buf (s + p - 1) 0) 0 =
+            grind only ppos
+          in
+          det_len_eq pv_eq refl refl ∙ sh ∙ ap (λ x. detect_len x buf (s + p)) pv_d0 ∙ d0
+    ]
+
+sanitize_go_no_leak_gen : (fuel : ℕ) (buf : List ℕ) (s pos prev : ℕ) →
+    length buf - pos ≤ fuel →
+    RawClean buf s pos prev →
+    NoLeakage (take (pos - s) (drop s buf) ++ (sanitize_go fuel buf pos prev (length buf)).0)
+sanitize_go_no_leak_gen zero buf s pos prev hf rc =
+    let peq : pos ≡ length buf = omega only (hf, rc.1) in
+    let ld = length-drop s buf in
+    let tl : take (pos - s) (drop s buf) ≡ drop s buf =
+      ap (λ n. take n (drop s buf)) (grind only (peq, ld)) ∙ take-length (drop s buf)
+    in
+    let out_eq : take (pos - s) (drop s buf) ++ (sanitize_go zero buf pos prev (length buf)).0 ≡ drop s buf =
+      grind only (tl, append-nil (drop s buf))
+    in
+    no_leak_subst out_eq (no_leak_drop_clean buf s pos prev peq rc)
+sanitize_go_no_leak_gen (suc k) buf s pos prev hf rc =
+    elim (split_bool (ltb pos (length buf))) [
+      | inr hge ↦
+          let peq : pos ≡ length buf = grind only (hge, rc.1) in
+          let ld = length-drop s buf in
+          let tl : take (pos - s) (drop s buf) ≡ drop s buf =
+            ap (λ n. take n (drop s buf)) (grind only (peq, ld)) ∙ take-length (drop s buf)
+          in
+          let out_eq : take (pos - s) (drop s buf) ++ (sanitize_go (suc k) buf pos prev (length buf)).0 ≡ drop s buf =
+            grind only (hge, tl, append-nil (drop s buf))
+          in
+          no_leak_subst out_eq (no_leak_drop_clean buf s pos prev peq rc)
+      | inl hlt ↦
+          let m = detect_at prev buf pos in
+          elim (split_bool (ltb 0 m.1)) [
+            | inr hm ↦
+                let b = get_or buf pos 0 in
+                let rest = sanitize_go k buf (pos + 1) b (length buf) in
+                let step_eq : take (pos - s) (drop s buf) ++ (sanitize_go (suc k) buf pos prev (length buf)).0
+                              ≡ take (pos + 1 - s) (drop s buf) ++ rest.0 =
+                  let sn = take_drop_snoc buf s pos rc.0 (grind only hlt) in
+                  let aa = append_assoc (take (pos - s) (drop s buf)) (b ∷ []) rest.0 in
+                  grind only (hlt, hm, sn, aa)
+                in
+                let rc2 : RawClean buf s (pos + 1) b =
+                  (omega only rc.0,
+                   grind only hlt,
+                   elim rc.2 [
+                     | inl (s0, _) ↦ inl (s0, λ eq. absurd (omega only (rc.0, eq)))
+                     | inr h ↦ inr h
+                   ],
+                   λ _. ap (λ idx. get_or buf idx 0) omega,
+                   λ q hsq hqp hqok.
+                     let qc : (q < pos) ⊎ (q ≡ pos) = omega only hqp in
+                     elim qc [
+                       | inl lt ↦ rc.4 q hsq lt hqok
+                       | inr eq ↦
+                           let sp_c : (s < pos) ⊎ (s ≡ pos) = omega only rc.0 in
+                           elim sp_c [
+                             | inl slt ↦
+                                 let pe = rc.3 slt in
+                                 let pveq : cond (ltb 0 q) (get_or buf (q - 1) 0) 0 ≡ prev =
+                                   grind only (eq, slt, pe)
+                                 in
+                                 let m0 : detect_len prev buf pos ≡ 0 = grind only hm in
+                                 det_len_eq pveq refl eq ∙ m0
+                             | inr seq ↦
+                                 elim rc.2 [
+                                   | inr (spos, _) ↦
+                                       elim hqok [
+                                         | inl lt ↦ absurd (omega only (eq, seq, lt))
+                                         | inr s0 ↦ absurd (omega only (spos, s0))
+                                       ]
+                                   | inl (s0, pv0) ↦
+                                       let pe = pv0 seq in
+                                       let pveq : cond (ltb 0 q) (get_or buf (q - 1) 0) 0 ≡ prev =
+                                         grind only (eq, seq, s0, pe)
+                                       in
+                                       let m0 : detect_len prev buf pos ≡ 0 = grind only hm in
+                                       det_len_eq pveq refl eq ∙ m0
+                                 ]
+                           ]
+                     ])
+                in
+                no_leak_subst step_eq (sanitize_go_no_leak_gen k buf s (pos + 1) b (grind only (hf, hlt)) rc2)
+            | inl hm ↦
+                let dp = detect_props prev buf pos in
+                let dpos = dp.2 (grind only hm) in
+                let raw = take (pos - s) (drop s buf) in
+                let tg = tag_of m.0 in
+                let npos = pos + m.1 in
+                let nprev = get_or buf (npos - 1) 0 in
+                let rest = (sanitize_go k buf npos nprev (length buf)).0 in
+                let out_eq : take (pos - s) (drop s buf) ++ (sanitize_go (suc k) buf pos prev (length buf)).0
+                             ≡ raw ++ (tg ++ rest) =
+                  grind only (hlt, hm)
+                in
+                let rc_next : RawClean buf npos npos nprev =
+                  (omega,
+                   dpos.2,
+                   inr (grind only hm, λ _. grind only dpos.6),
+                   λ h. absurd (omega only h),
+                   λ _ h1 h2 _. absurd (omega only (h1, h2)))
+                in
+                let ih_rest : NoLeakage rest =
+                  let nil_eq : rest ≡ take (npos - npos) (drop npos buf) ++ rest =
+                    grind
+                  in
+                  no_leak_subst nil_eq (sanitize_go_no_leak_gen k buf npos npos nprev (grind only (hf, hlt, hm)) rc_next)
+                in
+                let out = raw ++ (tg ++ rest) in
+                let nl_out : NoLeakage out =
+                  λ p p_lt.
+                    let l_out = length-append raw (tg ++ rest) in
+                    let l_tr = length-append tg rest in
+                    let reg : (p < length raw)
+                              ⊎ (length raw ≤ p × p < length raw + length tg)
+                              ⊎ (length raw + length tg ≤ p) =
+                      omega
+                    in
+                    elim reg [
+                      | inl in_raw ↦
+                          let ld = length-drop s buf in
+                          let l_raw : length raw ≡ pos - s =
+                            length-take_of_le (pos - s) (drop s buf) (grind only (ld, rc.0, rc.1))
+                          in
+                          let s_lt_pos : s < pos = omega only (in_raw, l_raw) in
+                          let raw_pos : 0 < length raw = omega only in_raw in
+                          let raw_last : is_alnum (get_or raw (length raw - 1) 0) ≡ false =
+                            let gt = get_or-take (pos - s) (drop s buf) (length raw - 1) 0 (omega only (in_raw, l_raw)) in
+                            let gd = get_or-drop s buf (length raw - 1) 0 in
+                            let idx_eq : s + (length raw - 1) ≡ pos - 1 = omega only (l_raw, s_lt_pos) in
+                            let pe = rc.3 s_lt_pos in
+                            grind only (gt, gd, idx_eq, pe, dpos.3)
+                          in
+                          let c0 : (p ≡ 0) ⊎ (0 < p) = omega in
+                          elim c0 [
+                            | inl p0 ↦
+                                elim rc.2 [
+                                  | inr (spos, hna) ↦
+                                      let g1 = get_or-append raw (tg ++ rest) 0 0 raw_pos in
+                                      let g2 = get_or-take (pos - s) (drop s buf) 0 0 (omega only s_lt_pos) in
+                                      let g3 = get_or-drop s buf 0 0 in
+                                      let na : is_alnum (get_or out 0 0) ≡ false =
+                                        grind only (g1, g2, g3, hna (omega only (s_lt_pos, rc.1)))
+                                      in
+                                      let z = detect_zero_not_alnum (prev_at out 0) out 0 na in
+                                      rw p0 z
+                                  | inl (s0, _) ↦
+                                      let tt = tag_tail_eq m.0 dpos.0 dpos.1 in
+                                      let wr : detect_len 0 (raw ++ (91 ∷ (tt.0 ++ rest))) 0 ≡ detect_len 0 raw 0 =
+                                        ap (λ r. r.1) (detect_wall_right 0 raw (tt.0 ++ rest) 0 omega)
+                                      in
+                                      let out_w : out ≡ raw ++ (91 ∷ (tt.0 ++ rest)) =
+                                        ap (λ x. raw ++ (x ++ rest)) tt.1
+                                      in
+                                      let pv0 : prev_at out p ≡ 0 = grind only p0 in
+                                      let cdet : (0 < detect_len 0 raw 0) ⊎ (detect_len 0 raw 0 ≡ 0) = omega in
+                                      elim cdet [
+                                        | inr hz ↦ det_len_eq pv0 out_w p0 ∙ wr ∙ hz
+                                        | inl hdp ↦
+                                            let mono = detect_prefix_monotone 0 raw (drop pos buf) 0 raw_pos raw_last hdp in
+                                            let ad = take_drop_append_drop buf s pos rc.0 in
+                                            let sh : detect_len 0 (drop s buf) 0 ≡ detect_len 0 buf (s + 0) =
+                                              ap (λ r. r.1) (detect_shift 0 buf s 0 (omega only (rc.0, rc.1)))
+                                            in
+                                            let d0 = rc.4 0 (omega only s0) (omega only (s0, s_lt_pos)) (inr s0) in
+                                            let zero_eq : detect_len 0 (raw ++ drop pos buf) 0 ≡ 0 =
+                                              let s0_eq : s + 0 ≡ 0 = omega only s0 in
+                                              ap (λ x. detect_len 0 x 0) ad ∙ sh ∙ ap (λ x. detect_len 0 buf x) s0_eq ∙ d0
+                                            in
+                                            absurd (omega only (mono, zero_eq))
+                                      ]
+                                ]
+                            | inr ppos ↦
+                                let pv = prev_at out p in
+                                let pv_eq : pv ≡ get_or buf (s + p - 1) 0 =
+                                  let g1 = get_or-append raw (tg ++ rest) 0 (p - 1) (omega only (in_raw, ppos)) in
+                                  let g2 = get_or-take (pos - s) (drop s buf) (p - 1) 0 (omega only (in_raw, l_raw, ppos)) in
+                                  let g3 = get_or-drop s buf (p - 1) 0 in
+                                  grind only (ppos, g1, g2, g3)
+                                in
+                                let tt = tag_tail_eq m.0 dpos.0 dpos.1 in
+                                let wr : detect_len pv (raw ++ (91 ∷ (tt.0 ++ rest))) p ≡ detect_len pv raw p =
+                                  ap (λ r. r.1) (detect_wall_right pv raw (tt.0 ++ rest) p (omega only in_raw))
+                                in
+                                let out_w : out ≡ raw ++ (91 ∷ (tt.0 ++ rest)) =
+                                  ap (λ x. raw ++ (x ++ rest)) tt.1
+                                in
+                                let cdet : (0 < detect_len pv raw p) ⊎ (detect_len pv raw p ≡ 0) = omega in
+                                elim cdet [
+                                  | inr hz ↦ ap (λ x. detect_len pv x p) out_w ∙ wr ∙ hz
+                                  | inl hdp ↦
+                                      let mono = detect_prefix_monotone pv raw (drop pos buf) p raw_pos raw_last hdp in
+                                      let ad = take_drop_append_drop buf s pos rc.0 in
+                                      let sh : detect_len pv (drop s buf) p ≡ detect_len pv buf (s + p) =
+                                        ap (λ r. r.1) (detect_shift pv buf s p (omega only (rc.0, rc.1)))
+                                      in
+                                      let d0 = rc.4 (s + p) omega (omega only (in_raw, l_raw)) (inl (omega only ppos)) in
+                                      let pv_d0 : pv ≡ cond (ltb 0 (s + p)) (get_or buf (s + p - 1) 0) 0 =
+                                        pv_eq ∙ cond_ltb_pos (s + p) (get_or buf (s + p - 1) 0) (omega only ppos)
+                                      in
+                                      let zero_eq : detect_len pv (raw ++ drop pos buf) p ≡ 0 =
+                                        ap (λ x. detect_len pv x p) ad ∙ sh ∙ ap (λ x. detect_len x buf (s + p)) pv_d0 ∙ d0
+                                      in
+                                      absurd (omega only (mono, zero_eq))
+                                ]
+                          ]
+                      | inr (inl (hge_raw, hlt_tg)) ↦
+                          let j = p - length raw in
+                          let pe : length raw + j ≡ p = omega only hge_raw in
+                          let nt = detect_none_in_tag raw rest m.0 j dpos.0 dpos.1 (omega only (hge_raw, hlt_tg)) in
+                          rw (sym pe) nt
+                      | inr (inr hge_rt) ↦
+                          let q = p - (length raw + length tg) in
+                          let q_lt : q < length rest = omega only (p_lt, l_out, l_tr, hge_rt) in
+                          let aa : out ≡ (raw ++ tg) ++ rest = sym (append_assoc raw tg rest) in
+                          let l_rt = length-append raw tg in
+                          let pe : p ≡ length (raw ++ tg) + q = omega only (hge_rt, l_rt) in
+                          let sh : detect_len (prev_at out p) ((raw ++ tg) ++ rest) (length (raw ++ tg) + q)
+                                   ≡ detect_len (prev_at out p) rest q =
+                            ap (λ r. r.1) (detect_prepend (prev_at out p) (raw ++ tg) rest q)
+                          in
+                          let cq : (q ≡ 0) ⊎ (0 < q) = omega in
+                          elim cq [
+                            | inl q0 ↦
+                                let tpos = tag_len_pos m.0 dpos.0 dpos.1 in
+                                let t93 = tag_last_93 m.0 dpos.0 dpos.1 in
+                                let p_pos : 0 < p = omega only (hge_rt, tpos) in
+                                let pv_93 : prev_at out p ≡ 93 =
+                                  let g1 = get_or-append (raw ++ tg) rest 0 (p - 1) (omega only (hge_rt, q0, l_rt, tpos)) in
+                                  let g2 = get_or-append_right raw tg 0 (p - 1) (omega only (hge_rt, q0, tpos)) in
+                                  grind only (aa, p_pos, g1, g2, hge_rt, q0, tpos, t93)
+                                in
+                                let wl : detect_len 93 rest 0 ≡ detect_len 0 rest 0 =
+                                  ap (λ r. r.1) (detect_wall_left rest 0)
+                                in
+                                let r0 = ih_rest 0 (omega only (q0, q_lt)) in
+                                det_len_eq {pv1 = prev_at out p} refl aa pe ∙ sh ∙ det_len_eq {b1 = rest} pv_93 refl q0 ∙ wl ∙ r0
+                            | inr qpos ↦
+                                let pv_q : prev_at out p ≡ prev_at rest q =
+                                  ap (λ l. prev_at l p) aa
+                                    ∙ prev_at_append_gt (raw ++ tg) rest p (omega only (hge_rt, qpos, l_rt))
+                                    ∙ ap (prev_at rest) (omega only l_rt)
+                                in
+                                let rq = ih_rest q q_lt in
+                                det_len_eq {pv1 = prev_at out p} refl aa pe ∙ sh ∙ ap (λ x. detect_len x rest q) pv_q ∙ rq
+                          ]
+                    ]
+                in
+                no_leak_subst out_eq nl_out
+          ]
+    ]
+
+-- Mandatory Theorem: Non-Leakage Postcondition on sanitize_span
+pub sanitize_span_non_leakage : (buf : List ℕ) → NoLeakage (sanitize_span 0 buf).0
+sanitize_span_non_leakage buf =
+    let rc : RawClean buf 0 0 0 =
+      (omega, omega, inl (refl, λ _. refl), λ h. absurd (omega only h), λ _ h1 h2 _. absurd (omega only (h1, h2)))
+    in
+    sanitize_go_no_leak_gen (length buf) buf 0 0 0 omega rc
+
+-- Combined Corollary: Non-Leakage holds across arbitrary chunked streaming splits!
+pub stream_chunks_non_leakage : (chunks : List (List ℕ)) →
+    NoLeakage (stream_chunks_go 0 [] chunks).0
+stream_chunks_non_leakage chunks =
+    let eq : (stream_chunks_go 0 [] chunks).0 ≡ (sanitize_span 0 (concat_chunks chunks)).0 =
+      ap (λ r. r.0) (stream_chunks_equiv chunks)
+    in
+    no_leak_subst eq (sanitize_span_non_leakage (concat_chunks chunks))
+
+-- =========================================================================
+-- PART 3: CLEAN JSON SPAN FAST-PATH SOUNDNESS
+-- =========================================================================
+
+sanitize_go_clean_all : (n : ℕ) (buf : List ℕ) (pos prev : ℕ) →
+    pos + n ≡ length buf →
+    ((p : ℕ) (pv : ℕ) → pos ≤ p → p < length buf → detect_at pv buf p ≡ (KIND_NONE, 0)) →
+    let r = sanitize_go n buf pos prev (length buf) in
+    (r.0 ≡ drop pos buf) × (r.3 ≡ zero_counts)
+sanitize_go_clean_all zero buf pos prev hlen _ =
+    let eq_len : pos ≡ length buf = omega only hlen in
+    let dr : drop pos buf ≡ [] = ap (λ x. drop x buf) eq_len ∙ drop-length buf in
+    (sym dr, refl)
+sanitize_go_clean_all (suc k) buf pos prev hlen no_det =
+    let plt : pos < length buf = omega only hlen in
+    let dm = no_det pos prev omega plt in
+    let b0 = get_or buf pos 0 in
+    let ih = sanitize_go_clean_all k buf (pos + 1) b0 (omega only hlen)
+               (λ p pv ge lt. no_det p pv (omega only ge) lt)
+    in
+    let d_eq = drop-eq-get_or-cons buf pos 0 plt in
+    let p1_eq : suc pos ≡ pos + 1 = omega in
+    let dr_eq : drop pos buf ≡ b0 ∷ drop (pos + 1) buf =
+      d_eq ∙ ap (λ x. b0 ∷ drop x buf) p1_eq
+    in
+    (grind only (plt, dm, ih.0, dr_eq),
+     grind only (plt, dm, ih.1))
+
+pub clean_json_span_identity : (buf : List ℕ) →
+    ((k : ℕ) → k < length buf → is_json_stop_byte (get_or buf k 0) ≡ false) →
+    (sanitize_span 0 buf ≡ (buf, zero_counts)) × NoLeakage buf
+clean_json_span_identity buf clean =
+    let no_det : (p : ℕ) (pv : ℕ) → 0 ≤ p → p < length buf → detect_at pv buf p ≡ (KIND_NONE, 0) =
+      λ p pv _ plt.
+        detect_zero_of_no_trigger pv buf p
+          (λ k _ pk_lt. grind only (clean (p + k) pk_lt))
+    in
+    let sc = sanitize_go_clean_all (length buf) buf 0 0 omega no_det in
+    (grind only (sc.0, sc.1),
+     λ p plt. ap (λ r. r.1) (no_det p (prev_at buf p) omega plt))

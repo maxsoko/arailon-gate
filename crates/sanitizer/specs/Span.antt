@@ -1,0 +1,83 @@
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌
+from std.Path use ◌≡◌
+from Rattle.detectors.specs.Chars use
+    KIND_CARD, KIND_EMAIL, KIND_IP, KIND_SECRET, KIND_SSN, OVERLAP_WINDOW, tag_of
+from Rattle.detectors.specs.Detect use detect_at, detect_len
+from native.Bool use eqb, ltb
+from native.List use drop, get_or, length, take
+from std.Bool use Bool, cond
+from std.List use List, [], ◌++◌, ◌∷◌
+
+abbrev pub CountsSpec : Type 0
+CountsSpec = ℕ × ℕ × ℕ × ℕ × ℕ
+
+abbrev pub zero_counts : CountsSpec
+zero_counts = (0, 0, 0, 0, 0)
+
+abbrev pub add_counts : CountsSpec → CountsSpec → CountsSpec
+add_counts a b = (a.0 + b.0, a.1 + b.1, a.2 + b.2, a.3 + b.3, a.4 + b.4)
+
+abbrev pub bump_kind : CountsSpec → ℕ → CountsSpec
+bump_kind c k =
+  cond (eqb k KIND_SECRET) (c.0 + 1, c.1, c.2, c.3, c.4)
+    (cond (eqb k KIND_CARD) (c.0, c.1 + 1, c.2, c.3, c.4)
+      (cond (eqb k KIND_EMAIL) (c.0, c.1, c.2 + 1, c.3, c.4)
+        (cond (eqb k KIND_SSN) (c.0, c.1, c.2, c.3 + 1, c.4)
+          (cond (eqb k KIND_IP) (c.0, c.1, c.2, c.3, c.4 + 1) c))))
+
+abbrev pub sanitize_go :
+    (fuel : ℕ) (buf : List ℕ) (pos prev stop_at : ℕ)
+    → List ℕ × ℕ × ℕ × CountsSpec
+sanitize_go zero _ pos prev _ = ([], pos, prev, zero_counts)
+sanitize_go (suc k) buf pos prev stop_at =
+  cond (ltb pos stop_at)
+    (let m = detect_at prev buf pos in
+     cond (ltb 0 m.1)
+       (let tag = tag_of m.0 in
+        let next_pos = pos + m.1 in
+        let next_prev = get_or buf (pos + m.1 - 1) 0 in
+        let rest = sanitize_go k buf next_pos next_prev stop_at in
+        (tag ++ rest.0, rest.1, rest.2, bump_kind rest.3 m.0))
+       (let b = get_or buf pos 0 in
+        let rest = sanitize_go k buf (pos + 1) b stop_at in
+        (b ∷ rest.0, rest.1, rest.2, rest.3)))
+    ([], pos, prev, zero_counts)
+
+abbrev pub sanitize_prefix :
+    (prev : ℕ) (buf : List ℕ) (stop_at : ℕ) → List ℕ × ℕ × ℕ × CountsSpec
+sanitize_prefix prev buf stop_at = sanitize_go stop_at buf 0 prev stop_at
+
+abbrev pub sanitize_span : (prev : ℕ) (buf : List ℕ) → List ℕ × CountsSpec
+sanitize_span prev buf =
+  let r = sanitize_go (length buf) buf 0 prev (length buf) in
+  (r.0, r.3)
+
+abbrev pub prev_at : (buf : List ℕ) (pos : ℕ) → ℕ
+prev_at buf pos = cond (ltb 0 pos) (get_or buf (pos - 1) 0) 0
+
+-- Formal Non-Leakage Predicate: no position in the emitted buffer matches any detector.
+abbrev pub NoLeakage : (out : List ℕ) → Type 0
+NoLeakage out = (p : ℕ) → p < length out → detect_len (prev_at out p) out p ≡ 0
+
+-- Pure functional model of chunked streaming with OVERLAP_WINDOW
+abbrev pub stream_step :
+    (prev : ℕ) (pending chunk : List ℕ) → List ℕ × ℕ × List ℕ × CountsSpec
+stream_step prev pending chunk =
+  let buf = pending ++ chunk in
+  cond (ltb OVERLAP_WINDOW (length buf))
+    (let stop_at = length buf - OVERLAP_WINDOW in
+     let r = sanitize_prefix prev buf stop_at in
+     (r.0, r.2, drop r.1 buf, r.3))
+    ([], prev, buf, zero_counts)
+
+abbrev pub stream_chunks_go :
+    (prev : ℕ) (pending : List ℕ) (chunks : List (List ℕ)) → List ℕ × CountsSpec
+stream_chunks_go prev pending [] = sanitize_span prev pending
+stream_chunks_go prev pending (c ∷ rest) =
+  let st = stream_step prev pending c in
+  let tail = stream_chunks_go st.1 st.2 rest in
+  (st.0 ++ tail.0, add_counts st.3 tail.1)
+
+abbrev pub concat_chunks : List (List ℕ) → List ℕ
+concat_chunks [] = []
+concat_chunks (c ∷ rest) = c ++ concat_chunks rest

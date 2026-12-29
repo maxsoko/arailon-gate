@@ -1,0 +1,132 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from RattleGenerated.Prelude use Bool, cond, eqb, false, length, ltb, true, ℕ, ◌*◌, ◌+◌, ◌++◌, ◌-◌, ◌<◌, ◌≡◌, ◌≤◌
+from Rattle.sanitizer.crate.given use
+    jsonl-decode_json_string_body-given, jsonl-impl-JsonlStreamGate-push_chunk-given,
+    jsonl-json_escape_bytes-given, jsonl-parse_json_number-given, jsonl-parse_json_string-given,
+    jsonl-push_u64_decimal-given, jsonl-sanitize_jsonl_line_with_scratch-given, jsonl-skip_ws-given,
+    span-sanitize_prefix_scalar-given, span-sanitize_prefix_simd-given,
+    utf8-is_valid_utf8_scalar-given, utf8-is_valid_utf8_simd-given
+from Rattle.sanitizer.specs.Span use sanitize_go, sanitize_prefix
+from Rattle.sanitizer.specs.Utf8 use is_valid_utf8, utf8_valid_go
+
+abbrev pub utf8-is_valid_utf8_scalar {𝓁} : utf8-is_valid_utf8_scalar-given {𝓁, _}
+utf8-is_valid_utf8_scalar = record {
+  utf8 = λ now.
+    (now.i ≤ length now.buf.now)
+    × (utf8_valid_go (length now.buf.now - now.i) now.buf.now now.i ≡ is_valid_utf8 now.buf.now);
+  utf8-measure = λ now. length now.buf - now.i;
+}
+
+abbrev pub utf8-is_valid_utf8_simd {𝓁} : utf8-is_valid_utf8_simd-given {𝓁, _}
+utf8-is_valid_utf8_simd = record {
+  utf8s = λ now.
+    (now.i ≤ length now.buf.now)
+    × (utf8_valid_go (length now.buf.now - now.i) now.buf.now now.i ≡ is_valid_utf8 now.buf.now);
+  utf8s-measure = λ now. length now.buf - now.i;
+}
+
+abbrev pub span-sanitize_prefix_scalar {𝓁} : span-sanitize_prefix_scalar-given {𝓁, _}
+span-sanitize_prefix_scalar = record {
+  scan = λ now.
+    (now.i ≤ length now.buf.now)
+    × (now.c_sec ≤ now.i)
+    × (now.c_card ≤ now.i)
+    × (now.c_email ≤ now.i)
+    × (now.c_ssn ≤ now.i)
+    × (now.c_ip ≤ now.i)
+    × (let r = sanitize_go (now.stop_at - now.i) now.buf.now now.i now.cur_prev now.stop_at in
+       let full = sanitize_prefix now.prev now.buf.now now.stop_at in
+       (now.out.old ++ r.0 ≡ now.args.out.old ++ full.0)
+       × (r.1 ≡ full.1)
+       × (r.2 ≡ full.2)
+       × (now.c_sec + r.3.0 ≡ full.3.0)
+       × (now.c_card + r.3.1 ≡ full.3.1)
+       × (now.c_email + r.3.2 ≡ full.3.2)
+       × (now.c_ssn + r.3.3 ≡ full.3.3)
+       × (now.c_ip + r.3.4 ≡ full.3.4));
+  scan-measure = λ now. now.stop_at - now.i;
+}
+
+abbrev pub span-sanitize_prefix_simd {𝓁} : span-sanitize_prefix_simd-given {𝓁, _}
+span-sanitize_prefix_simd = record {
+  scan = λ now.
+    (now.i ≤ length now.buf.now)
+    × (now.c_sec ≤ now.i)
+    × (now.c_card ≤ now.i)
+    × (now.c_email ≤ now.i)
+    × (now.c_ssn ≤ now.i)
+    × (now.c_ip ≤ now.i)
+    × (let r = sanitize_go (now.stop_at - now.i) now.buf.now now.i now.cur_prev now.stop_at in
+       let full = sanitize_prefix now.prev now.buf.now now.stop_at in
+       (now.out.old ++ r.0 ≡ now.args.out.old ++ full.0)
+       × (r.1 ≡ full.1)
+       × (r.2 ≡ full.2)
+       × (now.c_sec + r.3.0 ≡ full.3.0)
+       × (now.c_card + r.3.1 ≡ full.3.1)
+       × (now.c_email + r.3.2 ≡ full.3.2)
+       × (now.c_ssn + r.3.3 ≡ full.3.3)
+       × (now.c_ip + r.3.4 ≡ full.3.4));
+  scan-measure = λ now. now.stop_at - now.i;
+}
+
+abbrev pub jsonl-skip_ws {𝓁} : jsonl-skip_ws-given {𝓁, _}
+jsonl-skip_ws = record {
+  ws = λ now. (now.pos ≤ now.i) × (now.i ≤ length now.line.now);
+  ws-measure = λ now. length now.line - now.i;
+}
+
+abbrev pub jsonl-parse_json_number {𝓁} : jsonl-parse_json_number-given {𝓁, _}
+jsonl-parse_json_number = record {
+  int_digits = λ now. (now.start < now.i) × (now.i ≤ length now.line.now);
+  int_digits-measure = λ now. length now.line - now.i;
+  frac_digits = λ now. (now.start < now.i) × (now.i ≤ length now.line.now);
+  frac_digits-measure = λ now. length now.line - now.i;
+  exp_digits = λ now. (now.start < now.i) × (now.i ≤ length now.line.now);
+  exp_digits-measure = λ now. length now.line - now.i;
+}
+
+abbrev pub jsonl-json_escape_bytes {𝓁} : jsonl-json_escape_bytes-given {𝓁, _}
+jsonl-json_escape_bytes = record {
+  esc = λ now. now.i ≤ length now.src.now;
+  esc-measure = λ now. length now.src - now.i;
+}
+
+abbrev pub jsonl-decode_json_string_body {𝓁} : jsonl-decode_json_string_body-given {𝓁, _}
+jsonl-decode_json_string_body = record {
+  dec = λ now. (now.start < now.i) × (now.i ≤ length now.line.now);
+  dec-measure = λ now. length now.line - now.i;
+}
+
+abbrev pub jsonl-parse_json_string {𝓁} : jsonl-parse_json_string-given {𝓁, _}
+jsonl-parse_json_string = record {
+  str = λ now. (now.start < now.seg_start) × (now.seg_start ≤ now.i) × (now.i ≤ length now.line.now);
+  str-measure = λ now. length now.line - now.i;
+}
+
+abbrev pub jsonl-sanitize_jsonl_line_with_scratch {𝓁} : jsonl-sanitize_jsonl_line_with_scratch-given {𝓁, _}
+jsonl-sanitize_jsonl_line_with_scratch = record {
+  json = λ now. (now.i ≤ length now.line.now) × (now.depth ≤ 512);
+  json-measure = λ now. 2 * (length now.line - now.i) + cond (eqb now.state 3) 1 0;
+}
+
+abbrev pub jsonl-impl-JsonlStreamGate-push_chunk {𝓁} : jsonl-impl-JsonlStreamGate-push_chunk-given {𝓁, _}
+jsonl-impl-JsonlStreamGate-push_chunk = record {
+  lines = λ now.
+    (now.start ≤ now.i)
+    × (now.i ≤ length now.chunk.now)
+    × (now.self.old.receipt.passed_records + now.self.old.receipt.quarantined_records ≡ now.self.old.receipt.total_records)
+    × (now.self.old.receipt.quarantined ≡ ltb 0 now.self.old.receipt.quarantined_records)
+    × (length now.self.old.pending_line ≤ now.self.old.max_line_bytes)
+    × (now.self.old.max_line_bytes ≡ now.args.self.old.max_line_bytes);
+  lines-measure = λ now. length now.chunk - now.i;
+}
+
+abbrev pub jsonl-push_u64_decimal {𝓁} : jsonl-push_u64_decimal-given {𝓁, _}
+jsonl-push_u64_decimal = record {
+  div = λ now. now.len ≤ 20;
+  div-measure = λ now. 20 - now.len;
+  rev = λ now. now.k ≤ now.len;
+  rev-measure = λ now. now.k;
+}

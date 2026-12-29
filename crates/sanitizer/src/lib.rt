@@ -1,0 +1,15 @@
+#![targets("x86_64-linux")]
+#![total]
+
+pub mod chunk;
+pub mod jsonl;
+pub mod span;
+pub mod utf8;
+
+pub use chunk::ChunkSanitizer;
+pub use jsonl::{
+    AuditReceipt, DEFAULT_MAX_LINE_BYTES, JsonlStreamGate, MAX_LINE_BYTES_LIMIT,
+    format_receipt_json, sanitize_jsonl_line,
+};
+pub use span::{Counts, sanitize_prefix_scalar, sanitize_prefix_simd, sanitize_span};
+pub use utf8::{is_valid_utf8_scalar, is_valid_utf8_simd, utf8_step};

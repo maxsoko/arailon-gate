@@ -1,0 +1,44 @@
+from Prim.Native.Nat use min, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌
+from Rattle.detectors.specs.Chars use is_digit, left_ok, right_ok
+from native.Bool use eqb, leb, ltb
+from native.List use get_or, length
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List
+
+abbrev pub luhn_double : ℕ → ℕ
+luhn_double d = cond (leb 5 d) (d * 2 - 9) (d * 2)
+
+abbrev pub luhn_go : (fuel : ℕ) (buf : List ℕ) (idx sum : ℕ) (dbl : Bool) → ℕ
+luhn_go zero _ _ sum _ = sum
+luhn_go (suc k) buf idx sum dbl =
+  let b = get_or buf (idx - 1) 0 in
+  cond (is_digit b)
+    (let d = b - 48 in
+     let v = cond dbl (luhn_double d) d in
+     luhn_go k buf (idx - 1) (sum + v) (not dbl))
+    (luhn_go k buf (idx - 1) sum dbl)
+
+abbrev pub luhn_valid : (buf : List ℕ) (start end : ℕ) → Bool
+luhn_valid buf start end = eqb (luhn_go (end - start) buf end 0 false % 10) 0
+
+abbrev pub card_scan_go : (fuel : ℕ) (buf : List ℕ) (pos i digits : ℕ) (prev_sep : Bool) (best : ℕ) → ℕ
+card_scan_go zero _ _ _ _ _ best = best
+card_scan_go (suc k) buf pos i digits prev_sep best =
+  let b = get_or buf i 0 in
+  cond (is_digit b)
+    (let d2 = digits + 1 in
+     let i2 = i + 1 in
+     let good = leb 13 d2 && right_ok buf i2 && luhn_valid buf pos i2 in
+     let best2 = cond good i2 best in
+     cond (ltb d2 19) (card_scan_go k buf pos i2 d2 false best2) best2)
+    (cond (not prev_sep && (eqb b 32 || eqb b 45))
+      (card_scan_go k buf pos (i + 1) digits true best)
+      best)
+
+abbrev pub match_card : (prev : ℕ) (buf : List ℕ) (pos : ℕ) → ℕ
+match_card prev buf pos =
+  cond (left_ok prev && ltb pos (length buf) && is_digit (get_or buf pos 0))
+    (let limit = min (length buf) (pos + 37) in
+     let end = card_scan_go (limit - pos) buf pos pos 0 false 0 in
+     cond (ltb pos end) (end - pos) 0)
+    0

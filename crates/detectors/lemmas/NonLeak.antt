@@ -1,0 +1,1968 @@
+from Prim.Native.Nat use min, suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.detectors.specs.Card use card_scan_go, luhn_go, luhn_valid, match_card
+from Rattle.detectors.specs.Chars use
+    MAX_TOKEN_LEN, is_alnum, is_alpha, is_digit, is_email_domain, is_email_local, is_secret_char,
+    is_upper_or_digit, left_ok, right_ok, tag_card, tag_email, tag_ip, tag_of, tag_secret, tag_ssn
+from Rattle.detectors.specs.Detect use detect_at, detect_len, pick_best
+from Rattle.detectors.specs.Email use email_domain_go, email_local_go, match_email
+from Rattle.detectors.specs.Ipv4 use match_ipv4, parse_octet
+from Rattle.detectors.specs.Lemmas.Bounds use
+    and_l, and_r, cond_gt0, detect_props, email_local_bound, match_akia_props, match_card_props,
+    match_email_props, match_ghp_props, match_ipv4_props, match_jwt_props, match_sk_props,
+    match_ssn_props, parse_octet_props, pick_best_pos, secret_seg_bound, secret_tail_props,
+    split_bool
+from Rattle.detectors.specs.Lemmas.Window use detect_prepend
+from Rattle.detectors.specs.Secret use
+    akia_body_go, distinct4, distinct4_go, match_akia, match_ghp, match_jwt, match_secret,
+    match_sk, secret_seg_go, secret_tail_go
+from Rattle.detectors.specs.Ssn use match_ssn
+from native.Bool use eqb, leb, ltb
+from native.List use
+    get_or, get_or-append, get_or-append_right, get_or-eq_default, length, length-append
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], append_assoc, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- =========================================================================
+-- 1. Left Wall Equivalence: ']' (93) behaves identically to start-of-buf 0
+-- =========================================================================
+
+pub detect_wall_left_byte : (b : ℕ) (buf : List ℕ) (pos : ℕ) →
+    is_alnum b ≡ false →
+    eqb b 95 ≡ false →
+    detect_at b buf pos ≡ detect_at 0 buf pos
+detect_wall_left_byte b buf pos hna hne =
+    let s1 : match_sk b buf pos ≡ match_sk 0 buf pos = grind only (hna, hne) in
+    let s2 : match_ghp b buf pos ≡ match_ghp 0 buf pos = grind only (hna, hne) in
+    let s3 : match_akia b buf pos ≡ match_akia 0 buf pos = grind only (hna, hne) in
+    let s4 : match_jwt b buf pos ≡ match_jwt 0 buf pos = grind only (hna, hne) in
+    let esec : match_secret b buf pos ≡ match_secret 0 buf pos = grind only (s1, s2, s3, s4) in
+    let ecard : match_card b buf pos ≡ match_card 0 buf pos = grind only hna in
+    let eemail : match_email b buf pos ≡ match_email 0 buf pos = grind only hna in
+    let essn : match_ssn b buf pos ≡ match_ssn 0 buf pos = grind only hna in
+    let eip : match_ipv4 b buf pos ≡ match_ipv4 0 buf pos = grind only hna in
+    grind only (esec, ecard, eemail, essn, eip)
+
+pub detect_wall_left : (buf : List ℕ) (pos : ℕ) → detect_at 93 buf pos ≡ detect_at 0 buf pos
+detect_wall_left buf pos = detect_wall_left_byte 93 buf pos refl refl
+
+-- =========================================================================
+-- 2. Right Wall Equivalence: any hard-wall byte (including '[' = 91 and all
+--    8 decoded RFC-8259 2-byte JSON escapes) behaves identically to end-of-buf
+-- =========================================================================
+
+abbrev pub is_hard_wall : ℕ → Bool
+is_hard_wall w =
+    not (is_alnum w)
+    && not (eqb w 32)
+    && not (eqb w 37)
+    && not (eqb w 43)
+    && not (eqb w 45)
+    && not (eqb w 46)
+    && not (eqb w 64)
+    && not (eqb w 95)
+
+abbrev pub is_json_esc2_byte : ℕ → Bool
+is_json_esc2_byte b =
+    eqb b 8 || eqb b 9 || eqb b 10 || eqb b 12 || eqb b 13 || eqb b 34 || eqb b 47 || eqb b 92
+
+wall_get_eq : (w : ℕ) (mid rest : List ℕ) → get_or (mid ++ (w ∷ rest)) (length mid) 0 ≡ w
+wall_get_eq w mid rest =
+    let e = get_or-append_right mid (w ∷ rest) 0 (length mid) omega in
+    grind only e
+
+wall_right_ok : (w : ℕ) → is_hard_wall w ≡ true →
+    (mid rest : List ℕ) (i : ℕ) →
+    i ≤ length mid →
+    right_ok (mid ++ (w ∷ rest)) i ≡ right_ok mid i
+wall_right_ok w hw mid rest i hle =
+    let c : (i < length mid) ⊎ (i ≡ length mid) = omega only hle in
+    elim c [
+      | inl hlt ↦
+          let e = get_or-append mid (w ∷ rest) 0 i hlt in
+          grind only e
+      | inr heq ↦
+          let e1 = wall_get_eq w mid rest in
+          let e2 = get_or-eq_default mid 0 {n = length mid} omega in
+          grind only (heq, e1, e2, hw)
+    ]
+
+wall_not_at : (w : ℕ) → is_hard_wall w ≡ true →
+    (mid rest : List ℕ) (i : ℕ) →
+    i ≤ length mid →
+    not (eqb (get_or (mid ++ (w ∷ rest)) i 0) 64) ≡ not (eqb (get_or mid i 0) 64)
+wall_not_at w hw mid rest i hle =
+    let c : (i < length mid) ⊎ (i ≡ length mid) = omega only hle in
+    elim c [
+      | inl hlt ↦
+          let e = get_or-append mid (w ∷ rest) 0 i hlt in
+          grind only e
+      | inr heq ↦
+          let e1 = wall_get_eq w mid rest in
+          let e2 = get_or-eq_default mid 0 {n = length mid} omega in
+          grind only (heq, e1, e2, hw)
+    ]
+
+pub luhn_go_prefix : (fuel idx sum : ℕ) (dbl : Bool) (mid extra : List ℕ) →
+    fuel ≤ idx →
+    idx ≤ length mid →
+    luhn_go fuel (mid ++ extra) idx sum dbl ≡ luhn_go fuel mid idx sum dbl
+luhn_go_prefix zero _ _ _ _ _ _ _ = refl
+luhn_go_prefix (suc k) idx sum dbl mid extra hfi hid =
+    let g = get_or-append mid extra 0 (idx - 1) (omega only (hfi, hid)) in
+    let d = get_or mid (idx - 1) 0 - 48 in
+    let v = cond dbl (cond (leb 5 d) (d * 2 - 9) (d * 2)) d in
+    let ih1 = luhn_go_prefix k (idx - 1) (sum + v) (not dbl) mid extra (omega only hfi) (omega only hid) in
+    let ih2 = luhn_go_prefix k (idx - 1) sum dbl mid extra (omega only hfi) (omega only hid) in
+    grind only (g, ih1, ih2)
+
+pub luhn_valid_prefix : (mid extra : List ℕ) (start end : ℕ) →
+    start ≤ end →
+    end ≤ length mid →
+    luhn_valid (mid ++ extra) start end ≡ luhn_valid mid start end
+luhn_valid_prefix mid extra start end hse hle =
+    let e = luhn_go_prefix (end - start) end 0 false mid extra (omega only hse) hle in
+    grind only e
+
+pub distinct4_go_prefix : (fuel i seen c0 c1 c2 : ℕ) (mid extra : List ℕ) →
+    i + fuel ≤ length mid →
+    distinct4_go fuel (mid ++ extra) i seen c0 c1 c2 ≡ distinct4_go fuel mid i seen c0 c1 c2
+distinct4_go_prefix zero _ _ _ _ _ _ _ _ = refl
+distinct4_go_prefix (suc k) i seen c0 c1 c2 mid extra hbd =
+    let g = get_or-append mid extra 0 i (omega only hbd) in
+    let b = get_or mid i 0 in
+    let ih0 = distinct4_go_prefix k (i + 1) 1 b c1 c2 mid extra (omega only hbd) in
+    let ih1a = distinct4_go_prefix k (i + 1) 1 c0 c1 c2 mid extra (omega only hbd) in
+    let ih1b = distinct4_go_prefix k (i + 1) 2 c0 b c2 mid extra (omega only hbd) in
+    let ih2a = distinct4_go_prefix k (i + 1) 2 c0 c1 c2 mid extra (omega only hbd) in
+    let ih2b = distinct4_go_prefix k (i + 1) 3 c0 c1 b mid extra (omega only hbd) in
+    let ih3 = distinct4_go_prefix k (i + 1) 3 c0 c1 c2 mid extra (omega only hbd) in
+    grind only (g, ih0, ih1a, ih1b, ih2a, ih2b, ih3)
+
+-- ---- 2a. SSN right wall ----
+
+match_ssn_wall_right : (w : ℕ) → is_hard_wall w ≡ true →
+    (prev : ℕ) (mid rest : List ℕ) (pos : ℕ) →
+    pos ≤ length mid →
+    match_ssn prev (mid ++ (w ∷ rest)) pos ≡ match_ssn prev mid pos
+match_ssn_wall_right w hw prev mid rest pos hle =
+    let c : (pos + 11 ≤ length mid) ⊎ (length mid < pos + 11) = omega in
+    elim c [
+      | inl hfit ↦
+          let e0 = get_or-append mid (w ∷ rest) 0 pos (omega only hfit) in
+          let e1 = get_or-append mid (w ∷ rest) 0 (pos + 1) (omega only hfit) in
+          let e2 = get_or-append mid (w ∷ rest) 0 (pos + 2) (omega only hfit) in
+          let e3 = get_or-append mid (w ∷ rest) 0 (pos + 3) (omega only hfit) in
+          let e4 = get_or-append mid (w ∷ rest) 0 (pos + 4) (omega only hfit) in
+          let e5 = get_or-append mid (w ∷ rest) 0 (pos + 5) (omega only hfit) in
+          let e6 = get_or-append mid (w ∷ rest) 0 (pos + 6) (omega only hfit) in
+          let e7 = get_or-append mid (w ∷ rest) 0 (pos + 7) (omega only hfit) in
+          let e8 = get_or-append mid (w ∷ rest) 0 (pos + 8) (omega only hfit) in
+          let e9 = get_or-append mid (w ∷ rest) 0 (pos + 9) (omega only hfit) in
+          let e10 = get_or-append mid (w ∷ rest) 0 (pos + 10) (omega only hfit) in
+          let rk = wall_right_ok w hw mid rest (pos + 11) hfit in
+          let la = length-append mid (w ∷ rest) in
+          grind only (hfit, la, e0, e1, e2, e3, e4, e5, e6, e7, e8, e9, e10, rk)
+      | inr hshort ↦
+          let w91 = wall_get_eq w mid rest in
+          let d = length mid - pos in
+          let cases : (d ≡ 0) ⊎ (d ≡ 1) ⊎ (d ≡ 2) ⊎ (d ≡ 3) ⊎ (d ≡ 4) ⊎ (d ≡ 5)
+                      ⊎ (d ≡ 6) ⊎ (d ≡ 7) ⊎ (d ≡ 8) ⊎ (d ≡ 9) ⊎ (d ≡ 10) =
+            omega only (hle, hshort)
+          in
+          elim cases [
+            | inl h0 ↦ grind only (hle, hshort, h0, w91, hw, hw)
+            | inr (inl h1) ↦ grind only (hle, hshort, h1, w91, hw, hw)
+            | inr (inr (inl h2)) ↦ grind only (hle, hshort, h2, w91, hw, hw)
+            | inr (inr (inr (inl h3))) ↦ grind only (hle, hshort, h3, w91, hw, hw)
+            | inr (inr (inr (inr (inl h4)))) ↦ grind only (hle, hshort, h4, w91, hw, hw)
+            | inr (inr (inr (inr (inr (inl h5))))) ↦ grind only (hle, hshort, h5, w91, hw, hw)
+            | inr (inr (inr (inr (inr (inr (inl h6)))))) ↦ grind only (hle, hshort, h6, w91, hw, hw)
+            | inr (inr (inr (inr (inr (inr (inr (inl h7))))))) ↦ grind only (hle, hshort, h7, w91, hw, hw)
+            | inr (inr (inr (inr (inr (inr (inr (inr (inl h8)))))))) ↦ grind only (hle, hshort, h8, w91, hw, hw)
+            | inr (inr (inr (inr (inr (inr (inr (inr (inr (inl h9))))))))) ↦ grind only (hle, hshort, h9, w91, hw, hw)
+            | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr h10))))))))) ↦ grind only (hle, hshort, h10, w91, hw, hw)
+          ]
+    ]
+
+-- ---- 2b. IPv4 right wall ----
+
+parse_octet_wall_right : (w : ℕ) → is_hard_wall w ≡ true →
+    (mid rest : List ℕ) (pos : ℕ) →
+    pos ≤ length mid →
+    parse_octet (mid ++ (w ∷ rest)) pos ≡ parse_octet mid pos
+parse_octet_wall_right w hw mid rest pos hle =
+    let la = length-append mid (w ∷ rest) in
+    let w91 = wall_get_eq w mid rest in
+    let c : (pos ≡ length mid) ⊎ (pos + 1 ≡ length mid) ⊎ (pos + 2 ≡ length mid) ⊎ (pos + 3 ≤ length mid) =
+      omega only hle
+    in
+    elim c [
+      | inl h0 ↦ grind only (h0, la, w91, hw, hw)
+      | inr (inl h1) ↦
+          let e0 = get_or-append mid (w ∷ rest) 0 pos (omega only h1) in
+          grind only (h1, la, w91, hw, e0)
+      | inr (inr (inl h2)) ↦
+          let e0 = get_or-append mid (w ∷ rest) 0 pos (omega only h2) in
+          let e1 = get_or-append mid (w ∷ rest) 0 (pos + 1) (omega only h2) in
+          grind only (h2, la, w91, hw, e0, e1)
+      | inr (inr (inr h3)) ↦
+          let e0 = get_or-append mid (w ∷ rest) 0 pos (omega only h3) in
+          let e1 = get_or-append mid (w ∷ rest) 0 (pos + 1) (omega only h3) in
+          let e2 = get_or-append mid (w ∷ rest) 0 (pos + 2) (omega only h3) in
+          grind only (h3, la, e0, e1, e2)
+    ]
+
+wall_dot_eq : (w : ℕ) → is_hard_wall w ≡ true →
+    (mid rest : List ℕ) (i : ℕ) →
+    i ≤ length mid →
+    (ltb i (length (mid ++ (w ∷ rest))) && eqb (get_or (mid ++ (w ∷ rest)) i 0) 46)
+    ≡ (ltb i (length mid) && eqb (get_or mid i 0) 46)
+wall_dot_eq w hw mid rest i hle =
+    let la = length-append mid (w ∷ rest) in
+    let c : (i < length mid) ⊎ (i ≡ length mid) = omega only hle in
+    elim c [
+      | inl hlt ↦
+          let e = get_or-append mid (w ∷ rest) 0 i hlt in
+          grind only (hlt, la, e)
+      | inr heq ↦
+          let w91 = wall_get_eq w mid rest in
+          grind only (heq, la, w91, hw, hw)
+    ]
+
+match_ipv4_wall_right : (w : ℕ) → is_hard_wall w ≡ true →
+    (prev : ℕ) (mid rest : List ℕ) (pos : ℕ) →
+    pos ≤ length mid →
+    match_ipv4 prev (mid ++ (w ∷ rest)) pos ≡ match_ipv4 prev mid pos
+match_ipv4_wall_right w hw prev mid rest pos hle =
+    let eq1 = parse_octet_wall_right w hw mid rest pos hle in
+    let l1 = parse_octet mid pos in
+    let p1 = parse_octet_props mid pos in
+    elim (split_bool (ltb 0 l1)) [
+      | inr hz1 ↦ grind only (eq1, hz1)
+      | inl hp1 ↦
+          let b1 = (p1.1 (grind only hp1)).0 in
+          let d1 = wall_dot_eq w hw mid rest (pos + l1) b1 in
+          elim (split_bool (ltb (pos + l1) (length mid) && eqb (get_or mid (pos + l1) 0) 46)) [
+            | inr hd1 ↦ grind only (eq1, hp1, d1, hd1)
+            | inl hd1 ↦
+                let q2 = pos + l1 + 1 in
+                let q2_le : q2 ≤ length mid = grind only hd1 in
+                let eq2 = parse_octet_wall_right w hw mid rest q2 q2_le in
+                let l2 = parse_octet mid q2 in
+                let p2 = parse_octet_props mid q2 in
+                elim (split_bool (ltb 0 l2)) [
+                  | inr hz2 ↦ grind only (eq1, hp1, d1, hd1, eq2, hz2)
+                  | inl hp2 ↦
+                      let b2 = (p2.1 (grind only hp2)).0 in
+                      let d2 = wall_dot_eq w hw mid rest (q2 + l2) b2 in
+                      elim (split_bool (ltb (q2 + l2) (length mid) && eqb (get_or mid (q2 + l2) 0) 46)) [
+                        | inr hd2 ↦ grind only (eq1, hp1, d1, hd1, eq2, hp2, d2, hd2)
+                        | inl hd2 ↦
+                            let q3 = q2 + l2 + 1 in
+                            let q3_le : q3 ≤ length mid = grind only hd2 in
+                            let eq3 = parse_octet_wall_right w hw mid rest q3 q3_le in
+                            let l3 = parse_octet mid q3 in
+                            let p3 = parse_octet_props mid q3 in
+                            elim (split_bool (ltb 0 l3)) [
+                              | inr hz3 ↦ grind only (eq1, hp1, d1, hd1, eq2, hp2, d2, hd2, eq3, hz3)
+                              | inl hp3 ↦
+                                  let b3 = (p3.1 (grind only hp3)).0 in
+                                  let d3 = wall_dot_eq w hw mid rest (q3 + l3) b3 in
+                                  elim (split_bool (ltb (q3 + l3) (length mid) && eqb (get_or mid (q3 + l3) 0) 46)) [
+                                    | inr hd3 ↦ grind only (eq1, hp1, d1, hd1, eq2, hp2, d2, hd2, eq3, hp3, d3, hd3)
+                                    | inl hd3 ↦
+                                        let q4 = q3 + l3 + 1 in
+                                        let q4_le : q4 ≤ length mid = grind only hd3 in
+                                        let eq4 = parse_octet_wall_right w hw mid rest q4 q4_le in
+                                        let l4 = parse_octet mid q4 in
+                                        let p4 = parse_octet_props mid q4 in
+                                        elim (split_bool (ltb 0 l4)) [
+                                          | inr hz4 ↦ grind only (eq1, hp1, d1, hd1, eq2, hp2, d2, hd2, eq3, hp3, d3, hd3, eq4, hz4)
+                                          | inl hp4 ↦
+                                              let b4 = (p4.1 (grind only hp4)).0 in
+                                              let rk = wall_right_ok w hw mid rest (q4 + l4) b4 in
+                                              grind only (eq1, hp1, d1, hd1, eq2, hp2, d2, hd2, eq3, hp3, d3, hd3, eq4, hp4, rk)
+                                        ]
+                                  ]
+                            ]
+                      ]
+                ]
+          ]
+    ]
+
+-- ---- 2c. Card right wall ----
+
+card_scan_wall_right : (w : ℕ) → is_hard_wall w ≡ true →
+    (f1 f2 : ℕ) (mid rest : List ℕ) (pos i digits : ℕ) (prev_sep : Bool) (best : ℕ) →
+    pos ≤ i →
+    i + f1 ≤ length mid →
+    (f2 ≡ f1) ⊎ ((f1 ≤ f2) × (i + f1 ≡ length mid)) →
+    card_scan_go f2 (mid ++ (w ∷ rest)) pos i digits prev_sep best ≡ card_scan_go f1 mid pos i digits prev_sep best
+card_scan_wall_right w hw zero zero _ _ _ _ _ _ _ _ _ _ = refl
+card_scan_wall_right w hw zero (suc k2) mid rest pos i digits prev_sep best _ _ hrel =
+    elim hrel [
+      | inl feq ↦ absurd (omega only feq)
+      | inr (_, ieq) ↦
+          let w91 = wall_get_eq w mid rest in
+          grind only (ieq, w91, hw, hw)
+    ]
+card_scan_wall_right w hw (suc k1) zero _ _ _ _ _ _ _ _ _ hrel =
+    elim hrel [
+      | inl feq ↦ absurd (omega only feq)
+      | inr (hle, _) ↦ absurd (omega only hle)
+    ]
+card_scan_wall_right w hw (suc k1) (suc k2) mid rest pos i digits prev_sep best hpi hbd hrel =
+    let g = get_or-append mid (w ∷ rest) 0 i (omega only hbd) in
+    let hrel2 : (k2 ≡ k1) ⊎ ((k1 ≤ k2) × ((i + 1) + k1 ≡ length mid)) =
+      elim hrel [
+        | inl feq ↦ inl (omega only feq)
+        | inr (hle, ieq) ↦ inr (omega only hle, omega only ieq)
+      ]
+    in
+    elim (split_bool (is_digit (get_or mid i 0))) [
+      | inr hd ↦
+          let sep = not prev_sep && (eqb (get_or mid i 0) 32 || eqb (get_or mid i 0) 45) in
+          elim (split_bool sep) [
+            | inr hs ↦ grind only (g, hd, hs)
+            | inl hs ↦
+                let ih = card_scan_wall_right w hw k1 k2 mid rest pos (i + 1) digits true best (omega only hpi) (omega only hbd) hrel2 in
+                grind only (g, hd, hs, ih)
+          ]
+      | inl hd ↦
+          let rk = wall_right_ok w hw mid rest (i + 1) (omega only hbd) in
+          let lv = luhn_valid_prefix mid (w ∷ rest) pos (i + 1) (omega only hpi) (omega only hbd) in
+          let d2 = digits + 1 in
+          let good = leb 13 d2 && right_ok mid (i + 1) && luhn_valid mid pos (i + 1) in
+          let best2 = cond good (i + 1) best in
+          elim (split_bool (ltb d2 19)) [
+            | inr hm ↦ grind only (g, hd, rk, lv, hm)
+            | inl hm ↦
+                let ih = card_scan_wall_right w hw k1 k2 mid rest pos (i + 1) d2 false best2 (omega only hpi) (omega only hbd) hrel2 in
+                grind only (g, hd, rk, lv, hm, ih)
+          ]
+    ]
+
+match_card_wall_right : (w : ℕ) → is_hard_wall w ≡ true →
+    (prev : ℕ) (mid rest : List ℕ) (pos : ℕ) →
+    pos ≤ length mid →
+    match_card prev (mid ++ (w ∷ rest)) pos ≡ match_card prev mid pos
+match_card_wall_right w hw prev mid rest pos hle =
+    let la = length-append mid (w ∷ rest) in
+    let c : (pos < length mid) ⊎ (pos ≡ length mid) = omega only hle in
+    elim c [
+      | inr heq ↦
+          let w91 = wall_get_eq w mid rest in
+          grind only (heq, la, w91, hw, hw)
+      | inl hlt ↦
+          let g0 = get_or-append mid (w ∷ rest) 0 pos hlt in
+          let f1 = min (length mid) (pos + 37) - pos in
+          let f2 = min (length (mid ++ (w ∷ rest))) (pos + 37) - pos in
+          let hrel : (f2 ≡ f1) ⊎ ((f1 ≤ f2) × (pos + f1 ≡ length mid)) =
+            let sp : (pos + 37 ≤ length mid) ⊎ (length mid < pos + 37) = omega in
+            elim sp [
+              | inl hfit ↦ inl (grind only (hfit, la))
+              | inr hsh ↦ inr (grind only (hsh, la), omega only (hlt, hsh))
+            ]
+          in
+          let cs = card_scan_wall_right w hw f1 f2 mid rest pos pos 0 false 0 omega (omega only hlt) hrel in
+          grind only (hlt, la, g0, cs)
+    ]
+
+-- ---- 2d. Email right wall ----
+
+email_local_wall_right : (w : ℕ) → is_hard_wall w ≡ true →
+    (f1 f2 : ℕ) (mid rest : List ℕ) (i : ℕ) →
+    i + f1 ≤ length mid →
+    (f2 ≡ f1) ⊎ ((f1 ≤ f2) × (i + f1 ≡ length mid)) →
+    email_local_go f2 (mid ++ (w ∷ rest)) i ≡ email_local_go f1 mid i
+email_local_wall_right w hw zero zero _ _ _ _ _ = refl
+email_local_wall_right w hw zero (suc k2) mid rest i _ hrel =
+    elim hrel [
+      | inl feq ↦ absurd (omega only feq)
+      | inr (_, ieq) ↦
+          let w91 = wall_get_eq w mid rest in
+          grind only (ieq, w91, hw, hw)
+    ]
+email_local_wall_right w hw (suc k1) zero _ _ _ _ hrel =
+    elim hrel [
+      | inl feq ↦ absurd (omega only feq)
+      | inr (hle, _) ↦ absurd (omega only hle)
+    ]
+email_local_wall_right w hw (suc k1) (suc k2) mid rest i hbd hrel =
+    let g = get_or-append mid (w ∷ rest) 0 i (omega only hbd) in
+    let hrel2 : (k2 ≡ k1) ⊎ ((k1 ≤ k2) × ((i + 1) + k1 ≡ length mid)) =
+      elim hrel [
+        | inl feq ↦ inl (omega only feq)
+        | inr (hle, ieq) ↦ inr (omega only hle, omega only ieq)
+      ]
+    in
+    elim (split_bool (is_email_local (get_or mid i 0))) [
+      | inr h ↦ grind only (g, h)
+      | inl h ↦
+          let ih = email_local_wall_right w hw k1 k2 mid rest (i + 1) (omega only hbd) hrel2 in
+          grind only (g, h, ih)
+    ]
+
+email_domain_wall_right : (w : ℕ) → is_hard_wall w ≡ true →
+    (f1 f2 : ℕ) (mid rest : List ℕ) (i labels cur_len : ℕ) (cur_alpha last_alnum : Bool) (best : ℕ) →
+    i + f1 ≤ length mid →
+    (f2 ≡ f1) ⊎ ((f1 ≤ f2) × (i + f1 ≡ length mid)) →
+    email_domain_go f2 (mid ++ (w ∷ rest)) i labels cur_len cur_alpha last_alnum best
+    ≡ email_domain_go f1 mid i labels cur_len cur_alpha last_alnum best
+email_domain_wall_right w hw zero zero _ _ _ _ _ _ _ _ _ _ = refl
+email_domain_wall_right w hw zero (suc k2) mid rest i _ _ _ _ _ _ hrel =
+    elim hrel [
+      | inl feq ↦ absurd (omega only feq)
+      | inr (_, ieq) ↦
+          let w91 = wall_get_eq w mid rest in
+          grind only (ieq, w91, hw, hw)
+    ]
+email_domain_wall_right w hw (suc k1) zero _ _ _ _ _ _ _ _ _ hrel =
+    elim hrel [
+      | inl feq ↦ absurd (omega only feq)
+      | inr (hle, _) ↦ absurd (omega only hle)
+    ]
+email_domain_wall_right w hw (suc k1) (suc k2) mid rest i labels cur_len cur_alpha last_alnum best hbd hrel =
+    let g = get_or-append mid (w ∷ rest) 0 i (omega only hbd) in
+    let hrel2 : (k2 ≡ k1) ⊎ ((k1 ≤ k2) × ((i + 1) + k1 ≡ length mid)) =
+      elim hrel [
+        | inl feq ↦ inl (omega only feq)
+        | inr (hle, ieq) ↦ inr (omega only hle, omega only ieq)
+      ]
+    in
+    elim (split_bool (is_email_domain (get_or mid i 0))) [
+      | inr hdm ↦
+          let dot = eqb (get_or mid i 0) 46 && ltb 0 cur_len && last_alnum in
+          elim (split_bool dot) [
+            | inr hdt ↦ grind only (g, hdm, hdt)
+            | inl hdt ↦
+                let ih = email_domain_wall_right w hw k1 k2 mid rest (i + 1) (labels + 1) 0 true false best (omega only hbd) hrel2 in
+                grind only (g, hdm, hdt, ih)
+          ]
+      | inl hdm ↦
+          let bd = eqb cur_len 0 && not (is_alnum (get_or mid i 0)) in
+          elim (split_bool bd) [
+            | inl hbd1 ↦ grind only (g, hdm, hbd1)
+            | inr hbd1 ↦
+                let rk = wall_right_ok w hw mid rest (i + 1) (omega only hbd) in
+                let na = wall_not_at w hw mid rest (i + 1) (omega only hbd) in
+                let cur_len2 = cur_len + 1 in
+                let cur_alpha2 = cur_alpha && is_alpha (get_or mid i 0) in
+                let last_alnum2 = is_alnum (get_or mid i 0) in
+                let ve = leb 1 labels && leb 2 cur_len2 && cur_alpha2 && right_ok mid (i + 1) && not (eqb (get_or mid (i + 1) 0) 64) in
+                let best2 = cond ve (i + 1) best in
+                let ih = email_domain_wall_right w hw k1 k2 mid rest (i + 1) labels cur_len2 cur_alpha2 last_alnum2 best2 (omega only hbd) hrel2 in
+                grind only (g, hdm, hbd1, rk, na, ih)
+          ]
+    ]
+
+match_email_wall_right : (w : ℕ) → is_hard_wall w ≡ true →
+    (prev : ℕ) (mid rest : List ℕ) (pos : ℕ) →
+    pos ≤ length mid →
+    match_email prev (mid ++ (w ∷ rest)) pos ≡ match_email prev mid pos
+match_email_wall_right w hw prev mid rest pos hle =
+    let buf2 = mid ++ (w ∷ rest) in
+    let la = length-append mid (w ∷ rest) in
+    let c : (pos < length mid) ⊎ (pos ≡ length mid) = omega only hle in
+    elim c [
+      | inr heq ↦
+          let w91 = wall_get_eq w mid rest in
+          grind only (heq, la, w91, hw, hw)
+      | inl hlt ↦
+          let g0 = get_or-append mid (w ∷ rest) 0 pos hlt in
+          let lf1 = min (length mid) (pos + 64) - pos in
+          let lf2 = min (length buf2) (pos + 64) - pos in
+          let lrel : (lf2 ≡ lf1) ⊎ ((lf1 ≤ lf2) × (pos + lf1 ≡ length mid)) =
+            let sp : (pos + 64 ≤ length mid) ⊎ (length mid < pos + 64) = omega in
+            elim sp [
+              | inl hfit ↦ inl (grind only (hfit, la))
+              | inr hsh ↦ inr (grind only (hsh, la), omega only (hlt, hsh))
+            ]
+          in
+          let at_eq = email_local_wall_right w hw lf1 lf2 mid rest pos (omega only hlt) lrel in
+          let at_pos = email_local_go lf1 mid pos in
+          let lb = email_local_bound lf1 mid pos in
+          let at_le : at_pos ≤ length mid = omega only (hlt, lb.1) in
+          let at_c : (at_pos < length mid) ⊎ (at_pos ≡ length mid) = omega only at_le in
+          elim at_c [
+            | inr hat_eq ↦
+                let w91 = wall_get_eq w mid rest in
+                grind only (hlt, la, g0, at_eq, hat_eq, w91, hw, hw)
+            | inl hat_lt ↦
+                let g_at = get_or-append mid (w ∷ rest) 0 at_pos hat_lt in
+                let g_prev = get_or-append mid (w ∷ rest) 0 (at_pos - 1) (omega only hat_lt) in
+                let d0 = at_pos + 1 in
+                let df1 = min (length mid) (pos + MAX_TOKEN_LEN) - d0 in
+                let df2 = min (length buf2) (pos + MAX_TOKEN_LEN) - d0 in
+                let drel : (df2 ≡ df1) ⊎ ((df1 ≤ df2) × (d0 + df1 ≡ length mid)) =
+                  let sp : (pos + MAX_TOKEN_LEN ≤ length mid) ⊎ (length mid < pos + MAX_TOKEN_LEN) = omega in
+                  elim sp [
+                    | inl hfit ↦ inl (grind only (hfit, la))
+                    | inr hsh ↦ inr (grind only (hsh, la), omega only (hat_lt, hsh))
+                  ]
+                in
+                let dom_eq = email_domain_wall_right w hw df1 df2 mid rest d0 0 0 true false 0 (omega only hat_lt) drel in
+                grind only (hlt, la, g0, at_eq, hat_lt, g_at, g_prev, dom_eq)
+          ]
+    ]
+
+-- ---- 2e. Secret right wall ----
+
+secret_tail_wall_right : (w : ℕ) → is_hard_wall w ≡ true →
+    (f1 f2 : ℕ) (mid rest : List ℕ) (i last : ℕ) →
+    i + f1 ≤ length mid →
+    (f2 ≡ f1) ⊎ ((f1 ≤ f2) × (i + f1 ≡ length mid)) →
+    secret_tail_go f2 (mid ++ (w ∷ rest)) i last ≡ secret_tail_go f1 mid i last
+secret_tail_wall_right w hw zero zero _ _ _ _ _ _ = refl
+secret_tail_wall_right w hw zero (suc k2) mid rest i _ _ hrel =
+    elim hrel [
+      | inl feq ↦ absurd (omega only feq)
+      | inr (_, ieq) ↦
+          let w91 = wall_get_eq w mid rest in
+          grind only (ieq, w91, hw, hw)
+    ]
+secret_tail_wall_right w hw (suc k1) zero _ _ _ _ _ hrel =
+    elim hrel [
+      | inl feq ↦ absurd (omega only feq)
+      | inr (hle, _) ↦ absurd (omega only hle)
+    ]
+secret_tail_wall_right w hw (suc k1) (suc k2) mid rest i last hbd hrel =
+    let g = get_or-append mid (w ∷ rest) 0 i (omega only hbd) in
+    let hrel2 : (k2 ≡ k1) ⊎ ((k1 ≤ k2) × ((i + 1) + k1 ≡ length mid)) =
+      elim hrel [
+        | inl feq ↦ inl (omega only feq)
+        | inr (hle, ieq) ↦ inr (omega only hle, omega only ieq)
+      ]
+    in
+    elim (split_bool (is_secret_char (get_or mid i 0))) [
+      | inr hsc ↦ grind only (g, hsc)
+      | inl hsc ↦
+          let rk = wall_right_ok w hw mid rest (i + 1) (omega only hbd) in
+          let good = is_alnum (get_or mid i 0) && right_ok mid (i + 1) in
+          let next_last = cond good (i + 1) last in
+          let ih = secret_tail_wall_right w hw k1 k2 mid rest (i + 1) next_last (omega only hbd) hrel2 in
+          grind only (g, hsc, rk, ih)
+    ]
+
+secret_seg_wall_right : (w : ℕ) → is_hard_wall w ≡ true →
+    (f1 f2 : ℕ) (mid rest : List ℕ) (i : ℕ) →
+    i + f1 ≤ length mid →
+    (f2 ≡ f1) ⊎ ((f1 ≤ f2) × (i + f1 ≡ length mid)) →
+    secret_seg_go f2 (mid ++ (w ∷ rest)) i ≡ secret_seg_go f1 mid i
+secret_seg_wall_right w hw zero zero _ _ _ _ _ = refl
+secret_seg_wall_right w hw zero (suc k2) mid rest i _ hrel =
+    elim hrel [
+      | inl feq ↦ absurd (omega only feq)
+      | inr (_, ieq) ↦
+          let w91 = wall_get_eq w mid rest in
+          grind only (ieq, w91, hw, hw)
+    ]
+secret_seg_wall_right w hw (suc k1) zero _ _ _ _ hrel =
+    elim hrel [
+      | inl feq ↦ absurd (omega only feq)
+      | inr (hle, _) ↦ absurd (omega only hle)
+    ]
+secret_seg_wall_right w hw (suc k1) (suc k2) mid rest i hbd hrel =
+    let g = get_or-append mid (w ∷ rest) 0 i (omega only hbd) in
+    let hrel2 : (k2 ≡ k1) ⊎ ((k1 ≤ k2) × ((i + 1) + k1 ≡ length mid)) =
+      elim hrel [
+        | inl feq ↦ inl (omega only feq)
+        | inr (hle, ieq) ↦ inr (omega only hle, omega only ieq)
+      ]
+    in
+    elim (split_bool (is_secret_char (get_or mid i 0))) [
+      | inr hsc ↦ grind only (g, hsc)
+      | inl hsc ↦
+          let ih = secret_seg_wall_right w hw k1 k2 mid rest (i + 1) (omega only hbd) hrel2 in
+          grind only (g, hsc, ih)
+    ]
+
+akia_body_prefix : (fuel i : ℕ) (mid extra : List ℕ) →
+    i + fuel ≤ length mid →
+    akia_body_go fuel (mid ++ extra) i ≡ akia_body_go fuel mid i
+akia_body_prefix zero _ _ _ _ = refl
+akia_body_prefix (suc k) i mid extra hbd =
+    let g = get_or-append mid extra 0 i (omega only hbd) in
+    let ih = akia_body_prefix k (i + 1) mid extra (omega only hbd) in
+    grind only (g, ih)
+
+akia_body_hits_91 : (w : ℕ) → is_hard_wall w ≡ true →
+    (fuel i : ℕ) (mid rest : List ℕ) →
+    i ≤ length mid →
+    length mid < i + fuel →
+    akia_body_go fuel (mid ++ (w ∷ rest)) i ≡ false
+akia_body_hits_91 w hw zero _ _ _ hle hlt = absurd (omega only (hle, hlt))
+akia_body_hits_91 w hw (suc k) i mid rest hle hlt =
+    let c : (i ≡ length mid) ⊎ (i + 1 ≤ length mid) = omega only hle in
+    elim c [
+      | inl heq ↦
+          let w91 = wall_get_eq w mid rest in
+          grind only (heq, w91, hw, hw)
+      | inr hlt2 ↦
+          let ih = akia_body_hits_91 w hw k (i + 1) mid rest hlt2 (omega only hlt) in
+          grind only ih
+    ]
+
+match_sk_wall_right : (w : ℕ) → is_hard_wall w ≡ true →
+    (prev : ℕ) (mid rest : List ℕ) (pos : ℕ) →
+    pos ≤ length mid →
+    match_sk prev (mid ++ (w ∷ rest)) pos ≡ match_sk prev mid pos
+match_sk_wall_right w hw prev mid rest pos hle =
+    let buf2 = mid ++ (w ∷ rest) in
+    let la = length-append mid (w ∷ rest) in
+    let c : (pos + 3 ≤ length mid) ⊎ (length mid < pos + 3) = omega in
+    elim c [
+      | inr hsh ↦
+          let w91 = wall_get_eq w mid rest in
+          let cases : (pos ≡ length mid) ⊎ (pos + 1 ≡ length mid) ⊎ (pos + 2 ≡ length mid) =
+            omega only (hle, hsh)
+          in
+          elim cases [
+            | inl h0 ↦ grind only (hsh, h0, w91, hw, hw)
+            | inr (inl h1) ↦ grind only (hsh, h1, w91, hw, hw)
+            | inr (inr h2) ↦ grind only (hsh, h2, w91, hw, hw)
+          ]
+      | inl hfit ↦
+          let g0 = get_or-append mid (w ∷ rest) 0 pos (omega only hfit) in
+          let g1 = get_or-append mid (w ∷ rest) 0 (pos + 1) (omega only hfit) in
+          let g2 = get_or-append mid (w ∷ rest) 0 (pos + 2) (omega only hfit) in
+          let f1 = min (length mid) (pos + MAX_TOKEN_LEN) - (pos + 3) in
+          let f2 = min (length buf2) (pos + MAX_TOKEN_LEN) - (pos + 3) in
+          let rel : (f2 ≡ f1) ⊎ ((f1 ≤ f2) × ((pos + 3) + f1 ≡ length mid)) =
+            let sp : (pos + MAX_TOKEN_LEN ≤ length mid) ⊎ (length mid < pos + MAX_TOKEN_LEN) = omega in
+            elim sp [
+              | inl hf ↦ inl (grind only (hf, la))
+              | inr hs ↦ inr (grind only (hs, la), omega only (hfit, hs))
+            ]
+          in
+          let teq = secret_tail_wall_right w hw f1 f2 mid rest (pos + 3) 0 (omega only hfit) rel in
+          let end = secret_tail_go f1 mid (pos + 3) 0 in
+          let tp = secret_tail_props f1 mid pos (pos + 3) 0 (min (length mid) (pos + MAX_TOKEN_LEN)) omega (omega only hfit) (inl refl) in
+          elim tp [
+            | inl z ↦ grind only (hfit, la, g0, g1, g2, teq, z)
+            | inr ok ↦
+                let rk = wall_right_ok w hw mid rest end (omega only ok.1) in
+                let d4 = distinct4_go_prefix (end - (pos + 3)) (pos + 3) 0 0 0 0 mid (w ∷ rest) (omega only (hfit, ok.1)) in
+                grind only (hfit, la, g0, g1, g2, teq, rk, d4)
+          ]
+    ]
+
+match_ghp_wall_right : (w : ℕ) → is_hard_wall w ≡ true →
+    (prev : ℕ) (mid rest : List ℕ) (pos : ℕ) →
+    pos ≤ length mid →
+    match_ghp prev (mid ++ (w ∷ rest)) pos ≡ match_ghp prev mid pos
+match_ghp_wall_right w hw prev mid rest pos hle =
+    let buf2 = mid ++ (w ∷ rest) in
+    let la = length-append mid (w ∷ rest) in
+    let c : (pos + 4 ≤ length mid) ⊎ (length mid < pos + 4) = omega in
+    elim c [
+      | inr hsh ↦
+          let w91 = wall_get_eq w mid rest in
+          let cases : (pos ≡ length mid) ⊎ (pos + 1 ≡ length mid) ⊎ (pos + 2 ≡ length mid) ⊎ (pos + 3 ≡ length mid) =
+            omega only (hle, hsh)
+          in
+          elim cases [
+            | inl h0 ↦ grind only (hsh, h0, w91, hw, hw)
+            | inr (inl h1) ↦ grind only (hsh, h1, w91, hw, hw)
+            | inr (inr (inl h2)) ↦ grind only (hsh, h2, w91, hw, hw)
+            | inr (inr (inr h3)) ↦ grind only (hsh, h3, w91, hw, hw)
+          ]
+      | inl hfit ↦
+          let g0 = get_or-append mid (w ∷ rest) 0 pos (omega only hfit) in
+          let g1 = get_or-append mid (w ∷ rest) 0 (pos + 1) (omega only hfit) in
+          let g2 = get_or-append mid (w ∷ rest) 0 (pos + 2) (omega only hfit) in
+          let g3 = get_or-append mid (w ∷ rest) 0 (pos + 3) (omega only hfit) in
+          let f1 = min (length mid) (pos + MAX_TOKEN_LEN) - (pos + 4) in
+          let f2 = min (length buf2) (pos + MAX_TOKEN_LEN) - (pos + 4) in
+          let rel : (f2 ≡ f1) ⊎ ((f1 ≤ f2) × ((pos + 4) + f1 ≡ length mid)) =
+            let sp : (pos + MAX_TOKEN_LEN ≤ length mid) ⊎ (length mid < pos + MAX_TOKEN_LEN) = omega in
+            elim sp [
+              | inl hf ↦ inl (grind only (hf, la))
+              | inr hs ↦ inr (grind only (hs, la), omega only (hfit, hs))
+            ]
+          in
+          let teq = secret_tail_wall_right w hw f1 f2 mid rest (pos + 4) 0 (omega only hfit) rel in
+          let end = secret_tail_go f1 mid (pos + 4) 0 in
+          let tp = secret_tail_props f1 mid pos (pos + 4) 0 (min (length mid) (pos + MAX_TOKEN_LEN)) omega (omega only hfit) (inl refl) in
+          elim tp [
+            | inl z ↦ grind only (hfit, la, g0, g1, g2, g3, teq, z)
+            | inr ok ↦
+                let rk = wall_right_ok w hw mid rest end (omega only ok.1) in
+                let d4 = distinct4_go_prefix (end - (pos + 4)) (pos + 4) 0 0 0 0 mid (w ∷ rest) (omega only (hfit, ok.1)) in
+                grind only (hfit, la, g0, g1, g2, g3, teq, rk, d4)
+          ]
+    ]
+
+match_akia_wall_right : (w : ℕ) → is_hard_wall w ≡ true →
+    (prev : ℕ) (mid rest : List ℕ) (pos : ℕ) →
+    pos ≤ length mid →
+    match_akia prev (mid ++ (w ∷ rest)) pos ≡ match_akia prev mid pos
+match_akia_wall_right w hw prev mid rest pos hle =
+    let la = length-append mid (w ∷ rest) in
+    let c : (pos + 20 ≤ length mid) ⊎ (pos + 4 ≤ length mid × length mid < pos + 20) ⊎ (length mid < pos + 4) =
+      omega
+    in
+    elim c [
+      | inl hfit ↦
+          let g0 = get_or-append mid (w ∷ rest) 0 pos (omega only hfit) in
+          let g1 = get_or-append mid (w ∷ rest) 0 (pos + 1) (omega only hfit) in
+          let g2 = get_or-append mid (w ∷ rest) 0 (pos + 2) (omega only hfit) in
+          let g3 = get_or-append mid (w ∷ rest) 0 (pos + 3) (omega only hfit) in
+          let ab = akia_body_prefix 16 (pos + 4) mid (w ∷ rest) (omega only hfit) in
+          let rk = wall_right_ok w hw mid rest (pos + 20) hfit in
+          grind only (hfit, la, g0, g1, g2, g3, ab, rk)
+      | inr (inl (h4, h20)) ↦
+          let ab = akia_body_hits_91 w hw 16 (pos + 4) mid rest h4 (omega only h20) in
+          grind only (h20, ab)
+      | inr (inr hsh) ↦
+          let w91 = wall_get_eq w mid rest in
+          let cases : (pos ≡ length mid) ⊎ (pos + 1 ≡ length mid) ⊎ (pos + 2 ≡ length mid) ⊎ (pos + 3 ≡ length mid) =
+            omega only (hle, hsh)
+          in
+          elim cases [
+            | inl h0 ↦ grind only (hsh, h0, w91, hw, hw)
+            | inr (inl h1) ↦ grind only (hsh, h1, w91, hw, hw)
+            | inr (inr (inl h2)) ↦ grind only (hsh, h2, w91, hw, hw)
+            | inr (inr (inr h3)) ↦ grind only (hsh, h3, w91, hw, hw)
+          ]
+    ]
+
+wall_dot_lim : (w : ℕ) → is_hard_wall w ≡ true →
+    (mid rest : List ℕ) (pos q : ℕ) →
+    q ≤ min (length mid) (pos + MAX_TOKEN_LEN) →
+    (ltb q (min (length (mid ++ (w ∷ rest))) (pos + MAX_TOKEN_LEN))
+     && eqb (get_or (mid ++ (w ∷ rest)) q 0) 46)
+    ≡ (ltb q (min (length mid) (pos + MAX_TOKEN_LEN)) && eqb (get_or mid q 0) 46)
+wall_dot_lim w hw mid rest pos q hq =
+    let la = length-append mid (w ∷ rest) in
+    let c : (q < length mid) ⊎ (q ≡ length mid) = omega only hq in
+    elim c [
+      | inl hlt ↦
+          let g = get_or-append mid (w ∷ rest) 0 q hlt in
+          grind only (hq, hlt, la, g)
+      | inr heq ↦
+          let w91 = wall_get_eq w mid rest in
+          grind only (hq, heq, la, w91, hw, hw)
+    ]
+
+match_jwt_wall_right : (w : ℕ) → is_hard_wall w ≡ true →
+    (prev : ℕ) (mid rest : List ℕ) (pos : ℕ) →
+    pos ≤ length mid →
+    match_jwt prev (mid ++ (w ∷ rest)) pos ≡ match_jwt prev mid pos
+match_jwt_wall_right w hw prev mid rest pos hle =
+    let buf2 = mid ++ (w ∷ rest) in
+    let la = length-append mid (w ∷ rest) in
+    let c : (pos + 3 ≤ length mid) ⊎ (length mid < pos + 3) = omega in
+    elim c [
+      | inr hsh ↦
+          let w91 = wall_get_eq w mid rest in
+          let cases : (pos ≡ length mid) ⊎ (pos + 1 ≡ length mid) ⊎ (pos + 2 ≡ length mid) =
+            omega only (hle, hsh)
+          in
+          elim cases [
+            | inl h0 ↦ grind only (hsh, h0, w91, hw, hw)
+            | inr (inl h1) ↦ grind only (hsh, h1, w91, hw, hw)
+            | inr (inr h2) ↦ grind only (hsh, h2, w91, hw, hw)
+          ]
+      | inl h3 ↦
+          let g0 = get_or-append mid (w ∷ rest) 0 pos (omega only h3) in
+          let g1 = get_or-append mid (w ∷ rest) 0 (pos + 1) (omega only h3) in
+          let g2 = get_or-append mid (w ∷ rest) 0 (pos + 2) (omega only h3) in
+          let lim1 = min (length mid) (pos + MAX_TOKEN_LEN) in
+          let lim2 = min (length buf2) (pos + MAX_TOKEN_LEN) in
+          let f1a = lim1 - (pos + 3) in
+          let f2a = lim2 - (pos + 3) in
+          let rela : (f2a ≡ f1a) ⊎ ((f1a ≤ f2a) × ((pos + 3) + f1a ≡ length mid)) =
+            let sp : (pos + MAX_TOKEN_LEN ≤ length mid) ⊎ (length mid < pos + MAX_TOKEN_LEN) = omega in
+            elim sp [
+              | inl hf ↦ inl (grind only (hf, la))
+              | inr hs ↦ inr (grind only (hs, la), omega only (h3, hs))
+            ]
+          in
+          let eq1 = secret_seg_wall_right w hw f1a f2a mid rest (pos + 3) (omega only h3) rela in
+          let q1 = secret_seg_go f1a mid (pos + 3) in
+          let b1 = secret_seg_bound f1a mid (pos + 3) in
+          let q1_le : q1 ≤ lim1 = omega only (h3, b1.1) in
+          let d1 = wall_dot_lim w hw mid rest pos q1 q1_le in
+          elim (split_bool (ltb q1 lim1 && eqb (get_or mid q1 0) 46)) [
+            | inr hd1 ↦ grind only (la, g0, g1, g2, eq1, d1, hd1)
+            | inl hd1 ↦
+                let q1_lt : q1 < lim1 = grind only hd1 in
+                let f1b = lim1 - (q1 + 1) in
+                let f2b = lim2 - (q1 + 1) in
+                let relb : (f2b ≡ f1b) ⊎ ((f1b ≤ f2b) × ((q1 + 1) + f1b ≡ length mid)) =
+                  let sp : (pos + MAX_TOKEN_LEN ≤ length mid) ⊎ (length mid < pos + MAX_TOKEN_LEN) = omega in
+                  elim sp [
+                    | inl hf ↦ inl (grind only (hf, la))
+                    | inr hs ↦ inr (grind only (hs, la), omega only (q1_lt, hs))
+                  ]
+                in
+                let eq2 = secret_seg_wall_right w hw f1b f2b mid rest (q1 + 1) (omega only q1_lt) relb in
+                let q2 = secret_seg_go f1b mid (q1 + 1) in
+                let b2 = secret_seg_bound f1b mid (q1 + 1) in
+                let q2_le : q2 ≤ lim1 = omega only (q1_lt, b2.1) in
+                let d2 = wall_dot_lim w hw mid rest pos q2 q2_le in
+                elim (split_bool (ltb q2 lim1 && eqb (get_or mid q2 0) 46)) [
+                  | inr hd2 ↦ grind only (la, g0, g1, g2, eq1, d1, hd1, eq2, d2, hd2)
+                  | inl hd2 ↦
+                      let q2_lt : q2 < lim1 = grind only hd2 in
+                      let f1c = lim1 - (q2 + 1) in
+                      let f2c = lim2 - (q2 + 1) in
+                      let relc : (f2c ≡ f1c) ⊎ ((f1c ≤ f2c) × ((q2 + 1) + f1c ≡ length mid)) =
+                        let sp : (pos + MAX_TOKEN_LEN ≤ length mid) ⊎ (length mid < pos + MAX_TOKEN_LEN) = omega in
+                        elim sp [
+                          | inl hf ↦ inl (grind only (hf, la))
+                          | inr hs ↦ inr (grind only (hs, la), omega only (q2_lt, hs))
+                        ]
+                      in
+                      let eq3 = secret_tail_wall_right w hw f1c f2c mid rest (q2 + 1) 0 (omega only q2_lt) relc in
+                      let end = secret_tail_go f1c mid (q2 + 1) 0 in
+                      let tp = secret_tail_props f1c mid pos (q2 + 1) 0 lim1 (omega only (b1.0, b2.0)) (omega only q2_lt) (inl refl) in
+                      elim tp [
+                        | inl z ↦ grind only (la, g0, g1, g2, eq1, d1, hd1, eq2, d2, hd2, eq3, z)
+                        | inr ok ↦
+                            let rk = wall_right_ok w hw mid rest end (omega only ok.1) in
+                            grind only (la, g0, g1, g2, eq1, d1, hd1, eq2, d2, hd2, eq3, rk, b1.0, b2.0, ok.0, ok.1)
+                      ]
+                ]
+          ]
+    ]
+
+pub detect_wall_right_hard : (w : ℕ) → is_hard_wall w ≡ true →
+    (prev : ℕ) (mid rest : List ℕ) (pos : ℕ) →
+    pos ≤ length mid →
+    detect_at prev (mid ++ (w ∷ rest)) pos ≡ detect_at prev mid pos
+detect_wall_right_hard w hw prev mid rest pos hle =
+    let s1 = match_sk_wall_right w hw prev mid rest pos hle in
+    let s2 = match_ghp_wall_right w hw prev mid rest pos hle in
+    let s3 = match_akia_wall_right w hw prev mid rest pos hle in
+    let s4 = match_jwt_wall_right w hw prev mid rest pos hle in
+    let esec : match_secret prev (mid ++ (w ∷ rest)) pos ≡ match_secret prev mid pos =
+      grind only (s1, s2, s3, s4)
+    in
+    let ecard = match_card_wall_right w hw prev mid rest pos hle in
+    let eemail = match_email_wall_right w hw prev mid rest pos hle in
+    let essn = match_ssn_wall_right w hw prev mid rest pos hle in
+    let eip = match_ipv4_wall_right w hw prev mid rest pos hle in
+    grind only (esec, ecard, eemail, essn, eip)
+
+pub detect_wall_right : (prev : ℕ) (mid rest : List ℕ) (pos : ℕ) →
+    pos ≤ length mid →
+    detect_at prev (mid ++ (91 ∷ rest)) pos ≡ detect_at prev mid pos
+detect_wall_right prev mid rest pos hle =
+    detect_wall_right_hard 91 refl prev mid rest pos hle
+
+-- Formal justification for the zero-copy JSON 2-byte escape segment scanner:
+-- Every decoded RFC-8259 2-byte escape (\b,\t,\n,\f,\r,\",\/,\\) is a hard
+-- left and right wall identical to start-of-buffer (0) and end-of-buffer.
+pub detect_wall_json_esc2 : (w : ℕ) → is_json_esc2_byte w ≡ true →
+    ((buf : List ℕ) (pos : ℕ) → detect_at w buf pos ≡ detect_at 0 buf pos)
+    × ((prev : ℕ) (mid rest : List ℕ) (pos : ℕ) → pos ≤ length mid →
+        detect_at prev (mid ++ (w ∷ rest)) pos ≡ detect_at prev mid pos)
+detect_wall_json_esc2 w hw =
+    (λ buf pos. detect_wall_left_byte w buf pos (grind only hw) (grind only hw),
+     λ prev mid rest pos hle. detect_wall_right_hard w (grind only hw) prev mid rest pos hle)
+
+-- =========================================================================
+-- 3. Tag Structural Properties & Tag Non-Interference
+-- =========================================================================
+
+pub tag_tail_eq : (k : ℕ) → 1 ≤ k → k ≤ 5 → (tl : List ℕ) × (tag_of k ≡ 91 ∷ tl)
+tag_tail_eq k h1 h5 =
+    let cases : (k ≡ 1) ⊎ (k ≡ 2) ⊎ (k ≡ 3) ⊎ (k ≡ 4) ⊎ (k ≡ 5) = omega only (h1, h5) in
+    elim cases [
+      | inl c1 ↦ ([ 82, 69, 68, 65, 67, 84, 69, 68, 95, 83, 69, 67, 82, 69, 84, 93 ], grind only c1)
+      | inr (inl c2) ↦ ([ 82, 69, 68, 65, 67, 84, 69, 68, 95, 67, 65, 82, 68, 93 ], grind only c2)
+      | inr (inr (inl c3)) ↦ ([ 82, 69, 68, 65, 67, 84, 69, 68, 95, 69, 77, 65, 73, 76, 93 ], grind only c3)
+      | inr (inr (inr (inl c4))) ↦ ([ 82, 69, 68, 65, 67, 84, 69, 68, 95, 83, 83, 78, 93 ], grind only c4)
+      | inr (inr (inr (inr c5))) ↦ ([ 82, 69, 68, 65, 67, 84, 69, 68, 95, 73, 80, 93 ], grind only c5)
+    ]
+
+pub tag_len_pos : (k : ℕ) → 1 ≤ k → k ≤ 5 → 0 < length (tag_of k)
+tag_len_pos k h1 h5 =
+    let t = tag_tail_eq k h1 h5 in
+    grind only t.1
+
+pub tag_last_93 : (k : ℕ) → 1 ≤ k → k ≤ 5 → get_or (tag_of k) (length (tag_of k) - 1) 0 ≡ 93
+tag_last_93 k h1 h5 =
+    let cases : (k ≡ 1) ⊎ (k ≡ 2) ⊎ (k ≡ 3) ⊎ (k ≡ 4) ⊎ (k ≡ 5) = omega only (h1, h5) in
+    elim cases [
+      | inl c1 ↦ grind only c1
+      | inr (inl c2) ↦ grind only c2
+      | inr (inr (inl c3)) ↦ grind only c3
+      | inr (inr (inr (inl c4))) ↦ grind only c4
+      | inr (inr (inr (inr c5))) ↦ grind only c5
+    ]
+
+email_local_no_at : (fuel : ℕ) (buf : List ℕ) (i e : ℕ) →
+    i ≤ e →
+    ((t : ℕ) → i ≤ t → t ≤ e → eqb (get_or buf t 0) 64 ≡ false) →
+    is_email_local (get_or buf e 0) ≡ false →
+    eqb (get_or buf (email_local_go fuel buf i) 0) 64 ≡ false
+email_local_no_at zero buf i e hle no_at _ = no_at i omega hle
+email_local_no_at (suc k) buf i e hle no_at stop_e =
+    elim (split_bool (is_email_local (get_or buf i 0))) [
+      | inr hnot ↦
+          let e0 = no_at i omega hle in
+          grind only (hnot, e0)
+      | inl hloc ↦
+          let neq : i < e =
+            let c : (i < e) ⊎ (i ≡ e) = omega only hle in
+            elim c [
+              | inl lt ↦ lt
+              | inr eq ↦ absurd (grind only (eq, hloc, stop_e))
+            ]
+          in
+          let ih = email_local_no_at k buf (i + 1) e (omega only neq) (λ t h1 h2. no_at t (omega only h1) h2) stop_e in
+          grind only (hloc, ih)
+    ]
+
+pub detect_zero_not_alnum : (pv : ℕ) (buf : List ℕ) (p : ℕ) →
+    is_alnum (get_or buf p 0) ≡ false →
+    detect_len pv buf p ≡ 0
+detect_zero_not_alnum pv buf p hna =
+    let dp = detect_props pv buf p in
+    let c : (0 < detect_len pv buf p) ⊎ (detect_len pv buf p ≡ 0) = omega in
+    elim c [
+      | inr hz ↦ hz
+      | inl hp ↦ absurd (grind only (hna, (dp.2 hp).4))
+    ]
+
+pub detect_zero_prev_alnum : (pv : ℕ) (buf : List ℕ) (p : ℕ) →
+    is_alnum pv ≡ true →
+    detect_len pv buf p ≡ 0
+detect_zero_prev_alnum pv buf p ha =
+    let dp = detect_props pv buf p in
+    let c : (0 < detect_len pv buf p) ⊎ (detect_len pv buf p ≡ 0) = omega in
+    elim c [
+      | inr hz ↦ hz
+      | inl hp ↦ absurd (grind only (ha, (dp.2 hp).3))
+    ]
+
+detect_zero_after_underscore : (buf : List ℕ) (p e : ℕ) →
+    p ≤ e →
+    is_digit (get_or buf p 0) ≡ false →
+    ((t : ℕ) → p ≤ t → t ≤ e → eqb (get_or buf t 0) 64 ≡ false) →
+    is_email_local (get_or buf e 0) ≡ false →
+    detect_len 95 buf p ≡ 0
+detect_zero_after_underscore buf p e hpe hnd no_at stop_e =
+    let s1 : match_sk 95 buf p ≡ 0 = grind_qf in
+    let s2 : match_ghp 95 buf p ≡ 0 = grind_qf in
+    let s3 : match_akia 95 buf p ≡ 0 = grind_qf in
+    let s4 : match_jwt 95 buf p ≡ 0 = grind_qf in
+    let esec : match_secret 95 buf p ≡ 0 = grind only (s1, s2, s3, s4) in
+    let ecard : match_card 95 buf p ≡ 0 = grind only hnd in
+    let nat = email_local_no_at (min (length buf) (p + 64) - p) buf p e hpe no_at stop_e in
+    let eemail : match_email 95 buf p ≡ 0 = grind only nat in
+    let essn : match_ssn 95 buf p ≡ 0 = grind only hnd in
+    let eip : match_ipv4 95 buf p ≡ 0 =
+      let po : parse_octet buf p ≡ 0 = grind only hnd in
+      grind only po
+    in
+    grind only (esec, ecard, eemail, essn, eip)
+
+detect_zero_at_R : (buf : List ℕ) (e : ℕ) →
+    1 ≤ e →
+    get_or buf 1 0 ≡ 82 →
+    ((t : ℕ) → 1 ≤ t → t ≤ e → eqb (get_or buf t 0) 64 ≡ false) →
+    is_email_local (get_or buf e 0) ≡ false →
+    detect_len 91 buf 1 ≡ 0
+detect_zero_at_R buf e h1e g1 no_at stop_e =
+    let s1 : match_sk 91 buf 1 ≡ 0 = grind only g1 in
+    let s2 : match_ghp 91 buf 1 ≡ 0 = grind only g1 in
+    let s3 : match_akia 91 buf 1 ≡ 0 =
+      elim (split_bool (leb (1 + 20) (length buf))) [
+        | inr hl ↦ rw hl
+        | inl hl ↦ rw hl (rw g1)
+      ]
+    in
+    let s4 : match_jwt 91 buf 1 ≡ 0 = grind only g1 in
+    let esec : match_secret 91 buf 1 ≡ 0 = grind only (s1, s2, s3, s4) in
+    let ecard : match_card 91 buf 1 ≡ 0 = grind only g1 in
+    let essn : match_ssn 91 buf 1 ≡ 0 = grind only g1 in
+    let eip : match_ipv4 91 buf 1 ≡ 0 =
+      let po : parse_octet buf 1 ≡ 0 = grind only g1 in
+      grind only po
+    in
+    let nat = email_local_no_at (min (length buf) (1 + 64) - 1) buf 1 e h1e no_at stop_e in
+    let eemail : match_email 91 buf 1 ≡ 0 = grind only nat in
+    grind only (esec, ecard, eemail, essn, eip)
+
+tag_byte_props : (k : ℕ) → 1 ≤ k → k ≤ 5 →
+    let tg = tag_of k in
+    (get_or tg 0 0 ≡ 91)
+    × (get_or tg 1 0 ≡ 82)
+    × (get_or tg 9 0 ≡ 95)
+    × (is_digit (get_or tg 10 0) ≡ false)
+    × (11 < length tg)
+    × (get_or tg (length tg - 1) 0 ≡ 93)
+    × ((t : ℕ) → 1 ≤ t → t ≤ length tg - 1 → eqb (get_or tg t 0) 64 ≡ false)
+    × ((j : ℕ) → ((2 ≤ j × j ≤ 8) ⊎ (11 ≤ j × j < length tg - 1)) → is_alnum (get_or tg (j - 1) 0) ≡ true)
+tag_byte_props k h1 h5 =
+    let cases : (k ≡ 1) ⊎ (k ≡ 2) ⊎ (k ≡ 3) ⊎ (k ≡ 4) ⊎ (k ≡ 5) = omega only (h1, h5) in
+    elim cases [
+      | inl c1 ↦
+          (grind only c1, grind only c1, grind only c1, grind only c1, grind only c1, grind only c1,
+           λ t ht1 ht2.
+             let ts : (t ≡ 1) ⊎ (t ≡ 2) ⊎ (t ≡ 3) ⊎ (t ≡ 4) ⊎ (t ≡ 5) ⊎ (t ≡ 6) ⊎ (t ≡ 7) ⊎ (t ≡ 8)
+                      ⊎ (t ≡ 9) ⊎ (t ≡ 10) ⊎ (t ≡ 11) ⊎ (t ≡ 12) ⊎ (t ≡ 13) ⊎ (t ≡ 14) ⊎ (t ≡ 15) ⊎ (t ≡ 16) =
+               grind only (c1, ht1, ht2)
+             in
+             elim ts [
+               | inl e ↦ grind only (c1, e) | inr (inl e) ↦ grind only (c1, e)
+               | inr (inr (inl e)) ↦ grind only (c1, e) | inr (inr (inr (inl e))) ↦ grind only (c1, e)
+               | inr (inr (inr (inr (inl e)))) ↦ grind only (c1, e) | inr (inr (inr (inr (inr (inl e))))) ↦ grind only (c1, e)
+               | inr (inr (inr (inr (inr (inr (inl e)))))) ↦ grind only (c1, e) | inr (inr (inr (inr (inr (inr (inr (inl e))))))) ↦ grind only (c1, e)
+               | inr (inr (inr (inr (inr (inr (inr (inr (inl e)))))))) ↦ grind only (c1, e) | inr (inr (inr (inr (inr (inr (inr (inr (inr (inl e))))))))) ↦ grind only (c1, e)
+               | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl e)))))))))) ↦ grind only (c1, e) | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl e))))))))))) ↦ grind only (c1, e)
+               | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl e)))))))))))) ↦ grind only (c1, e) | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl e))))))))))))) ↦ grind only (c1, e)
+               | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl e)))))))))))))) ↦ grind only (c1, e) | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr e)))))))))))))) ↦ grind only (c1, e)
+             ],
+           λ j hj.
+             let js : (j ≡ 2) ⊎ (j ≡ 3) ⊎ (j ≡ 4) ⊎ (j ≡ 5) ⊎ (j ≡ 6) ⊎ (j ≡ 7) ⊎ (j ≡ 8)
+                      ⊎ (j ≡ 11) ⊎ (j ≡ 12) ⊎ (j ≡ 13) ⊎ (j ≡ 14) ⊎ (j ≡ 15) =
+               grind only (c1, hj)
+             in
+             elim js [
+               | inl e ↦ grind only (c1, e) | inr (inl e) ↦ grind only (c1, e)
+               | inr (inr (inl e)) ↦ grind only (c1, e) | inr (inr (inr (inl e))) ↦ grind only (c1, e)
+               | inr (inr (inr (inr (inl e)))) ↦ grind only (c1, e) | inr (inr (inr (inr (inr (inl e))))) ↦ grind only (c1, e)
+               | inr (inr (inr (inr (inr (inr (inl e)))))) ↦ grind only (c1, e) | inr (inr (inr (inr (inr (inr (inr (inl e))))))) ↦ grind only (c1, e)
+               | inr (inr (inr (inr (inr (inr (inr (inr (inl e)))))))) ↦ grind only (c1, e) | inr (inr (inr (inr (inr (inr (inr (inr (inr (inl e))))))))) ↦ grind only (c1, e)
+               | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl e)))))))))) ↦ grind only (c1, e) | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr e)))))))))) ↦ grind only (c1, e)
+             ])
+      | inr (inl c2) ↦
+          (grind only c2, grind only c2, grind only c2, grind only c2, grind only c2, grind only c2,
+           λ t ht1 ht2.
+             let ts : (t ≡ 1) ⊎ (t ≡ 2) ⊎ (t ≡ 3) ⊎ (t ≡ 4) ⊎ (t ≡ 5) ⊎ (t ≡ 6) ⊎ (t ≡ 7) ⊎ (t ≡ 8)
+                      ⊎ (t ≡ 9) ⊎ (t ≡ 10) ⊎ (t ≡ 11) ⊎ (t ≡ 12) ⊎ (t ≡ 13) ⊎ (t ≡ 14) =
+               grind only (c2, ht1, ht2)
+             in
+             elim ts [
+               | inl e ↦ grind only (c2, e) | inr (inl e) ↦ grind only (c2, e)
+               | inr (inr (inl e)) ↦ grind only (c2, e) | inr (inr (inr (inl e))) ↦ grind only (c2, e)
+               | inr (inr (inr (inr (inl e)))) ↦ grind only (c2, e) | inr (inr (inr (inr (inr (inl e))))) ↦ grind only (c2, e)
+               | inr (inr (inr (inr (inr (inr (inl e)))))) ↦ grind only (c2, e) | inr (inr (inr (inr (inr (inr (inr (inl e))))))) ↦ grind only (c2, e)
+               | inr (inr (inr (inr (inr (inr (inr (inr (inl e)))))))) ↦ grind only (c2, e) | inr (inr (inr (inr (inr (inr (inr (inr (inr (inl e))))))))) ↦ grind only (c2, e)
+               | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl e)))))))))) ↦ grind only (c2, e) | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl e))))))))))) ↦ grind only (c2, e)
+               | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl e)))))))))))) ↦ grind only (c2, e) | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr e)))))))))))) ↦ grind only (c2, e)
+             ],
+           λ j hj.
+             let js : (j ≡ 2) ⊎ (j ≡ 3) ⊎ (j ≡ 4) ⊎ (j ≡ 5) ⊎ (j ≡ 6) ⊎ (j ≡ 7) ⊎ (j ≡ 8)
+                      ⊎ (j ≡ 11) ⊎ (j ≡ 12) ⊎ (j ≡ 13) =
+               grind only (c2, hj)
+             in
+             elim js [
+               | inl e ↦ grind only (c2, e) | inr (inl e) ↦ grind only (c2, e)
+               | inr (inr (inl e)) ↦ grind only (c2, e) | inr (inr (inr (inl e))) ↦ grind only (c2, e)
+               | inr (inr (inr (inr (inl e)))) ↦ grind only (c2, e) | inr (inr (inr (inr (inr (inl e))))) ↦ grind only (c2, e)
+               | inr (inr (inr (inr (inr (inr (inl e)))))) ↦ grind only (c2, e) | inr (inr (inr (inr (inr (inr (inr (inl e))))))) ↦ grind only (c2, e)
+               | inr (inr (inr (inr (inr (inr (inr (inr (inl e)))))))) ↦ grind only (c2, e) | inr (inr (inr (inr (inr (inr (inr (inr (inr e)))))))) ↦ grind only (c2, e)
+             ])
+      | inr (inr (inl c3)) ↦
+          (grind only c3, grind only c3, grind only c3, grind only c3, grind only c3, grind only c3,
+           λ t ht1 ht2.
+             let ts : (t ≡ 1) ⊎ (t ≡ 2) ⊎ (t ≡ 3) ⊎ (t ≡ 4) ⊎ (t ≡ 5) ⊎ (t ≡ 6) ⊎ (t ≡ 7) ⊎ (t ≡ 8)
+                      ⊎ (t ≡ 9) ⊎ (t ≡ 10) ⊎ (t ≡ 11) ⊎ (t ≡ 12) ⊎ (t ≡ 13) ⊎ (t ≡ 14) ⊎ (t ≡ 15) =
+               grind only (c3, ht1, ht2)
+             in
+             elim ts [
+               | inl e ↦ grind only (c3, e) | inr (inl e) ↦ grind only (c3, e)
+               | inr (inr (inl e)) ↦ grind only (c3, e) | inr (inr (inr (inl e))) ↦ grind only (c3, e)
+               | inr (inr (inr (inr (inl e)))) ↦ grind only (c3, e) | inr (inr (inr (inr (inr (inl e))))) ↦ grind only (c3, e)
+               | inr (inr (inr (inr (inr (inr (inl e)))))) ↦ grind only (c3, e) | inr (inr (inr (inr (inr (inr (inr (inl e))))))) ↦ grind only (c3, e)
+               | inr (inr (inr (inr (inr (inr (inr (inr (inl e)))))))) ↦ grind only (c3, e) | inr (inr (inr (inr (inr (inr (inr (inr (inr (inl e))))))))) ↦ grind only (c3, e)
+               | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl e)))))))))) ↦ grind only (c3, e) | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl e))))))))))) ↦ grind only (c3, e)
+               | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl e)))))))))))) ↦ grind only (c3, e) | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl e))))))))))))) ↦ grind only (c3, e)
+               | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr e))))))))))))) ↦ grind only (c3, e)
+             ],
+           λ j hj.
+             let js : (j ≡ 2) ⊎ (j ≡ 3) ⊎ (j ≡ 4) ⊎ (j ≡ 5) ⊎ (j ≡ 6) ⊎ (j ≡ 7) ⊎ (j ≡ 8)
+                      ⊎ (j ≡ 11) ⊎ (j ≡ 12) ⊎ (j ≡ 13) ⊎ (j ≡ 14) =
+               grind only (c3, hj)
+             in
+             elim js [
+               | inl e ↦ grind only (c3, e) | inr (inl e) ↦ grind only (c3, e)
+               | inr (inr (inl e)) ↦ grind only (c3, e) | inr (inr (inr (inl e))) ↦ grind only (c3, e)
+               | inr (inr (inr (inr (inl e)))) ↦ grind only (c3, e) | inr (inr (inr (inr (inr (inl e))))) ↦ grind only (c3, e)
+               | inr (inr (inr (inr (inr (inr (inl e)))))) ↦ grind only (c3, e) | inr (inr (inr (inr (inr (inr (inr (inl e))))))) ↦ grind only (c3, e)
+               | inr (inr (inr (inr (inr (inr (inr (inr (inl e)))))))) ↦ grind only (c3, e) | inr (inr (inr (inr (inr (inr (inr (inr (inr (inl e))))))))) ↦ grind only (c3, e)
+               | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr e))))))))) ↦ grind only (c3, e)
+             ])
+      | inr (inr (inr (inl c4))) ↦
+          (grind only c4, grind only c4, grind only c4, grind only c4, grind only c4, grind only c4,
+           λ t ht1 ht2.
+             let ts : (t ≡ 1) ⊎ (t ≡ 2) ⊎ (t ≡ 3) ⊎ (t ≡ 4) ⊎ (t ≡ 5) ⊎ (t ≡ 6) ⊎ (t ≡ 7) ⊎ (t ≡ 8)
+                      ⊎ (t ≡ 9) ⊎ (t ≡ 10) ⊎ (t ≡ 11) ⊎ (t ≡ 12) ⊎ (t ≡ 13) =
+               grind only (c4, ht1, ht2)
+             in
+             elim ts [
+               | inl e ↦ grind only (c4, e) | inr (inl e) ↦ grind only (c4, e)
+               | inr (inr (inl e)) ↦ grind only (c4, e) | inr (inr (inr (inl e))) ↦ grind only (c4, e)
+               | inr (inr (inr (inr (inl e)))) ↦ grind only (c4, e) | inr (inr (inr (inr (inr (inl e))))) ↦ grind only (c4, e)
+               | inr (inr (inr (inr (inr (inr (inl e)))))) ↦ grind only (c4, e) | inr (inr (inr (inr (inr (inr (inr (inl e))))))) ↦ grind only (c4, e)
+               | inr (inr (inr (inr (inr (inr (inr (inr (inl e)))))))) ↦ grind only (c4, e) | inr (inr (inr (inr (inr (inr (inr (inr (inr (inl e))))))))) ↦ grind only (c4, e)
+               | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl e)))))))))) ↦ grind only (c4, e) | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl e))))))))))) ↦ grind only (c4, e)
+               | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr e))))))))))) ↦ grind only (c4, e)
+             ],
+           λ j hj.
+             let js : (j ≡ 2) ⊎ (j ≡ 3) ⊎ (j ≡ 4) ⊎ (j ≡ 5) ⊎ (j ≡ 6) ⊎ (j ≡ 7) ⊎ (j ≡ 8)
+                      ⊎ (j ≡ 11) ⊎ (j ≡ 12) =
+               grind only (c4, hj)
+             in
+             elim js [
+               | inl e ↦ grind only (c4, e) | inr (inl e) ↦ grind only (c4, e)
+               | inr (inr (inl e)) ↦ grind only (c4, e) | inr (inr (inr (inl e))) ↦ grind only (c4, e)
+               | inr (inr (inr (inr (inl e)))) ↦ grind only (c4, e) | inr (inr (inr (inr (inr (inl e))))) ↦ grind only (c4, e)
+               | inr (inr (inr (inr (inr (inr (inl e)))))) ↦ grind only (c4, e) | inr (inr (inr (inr (inr (inr (inr (inl e))))))) ↦ grind only (c4, e)
+               | inr (inr (inr (inr (inr (inr (inr (inr e))))))) ↦ grind only (c4, e)
+             ])
+      | inr (inr (inr (inr c5))) ↦
+          (grind only c5, grind only c5, grind only c5, grind only c5, grind only c5, grind only c5,
+           λ t ht1 ht2.
+             let ts : (t ≡ 1) ⊎ (t ≡ 2) ⊎ (t ≡ 3) ⊎ (t ≡ 4) ⊎ (t ≡ 5) ⊎ (t ≡ 6) ⊎ (t ≡ 7) ⊎ (t ≡ 8)
+                      ⊎ (t ≡ 9) ⊎ (t ≡ 10) ⊎ (t ≡ 11) ⊎ (t ≡ 12) =
+               grind only (c5, ht1, ht2)
+             in
+             elim ts [
+               | inl e ↦ grind only (c5, e) | inr (inl e) ↦ grind only (c5, e)
+               | inr (inr (inl e)) ↦ grind only (c5, e) | inr (inr (inr (inl e))) ↦ grind only (c5, e)
+               | inr (inr (inr (inr (inl e)))) ↦ grind only (c5, e) | inr (inr (inr (inr (inr (inl e))))) ↦ grind only (c5, e)
+               | inr (inr (inr (inr (inr (inr (inl e)))))) ↦ grind only (c5, e) | inr (inr (inr (inr (inr (inr (inr (inl e))))))) ↦ grind only (c5, e)
+               | inr (inr (inr (inr (inr (inr (inr (inr (inl e)))))))) ↦ grind only (c5, e) | inr (inr (inr (inr (inr (inr (inr (inr (inr (inl e))))))))) ↦ grind only (c5, e)
+               | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl e)))))))))) ↦ grind only (c5, e) | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr e)))))))))) ↦ grind only (c5, e)
+             ],
+           λ j hj.
+             let js : (j ≡ 2) ⊎ (j ≡ 3) ⊎ (j ≡ 4) ⊎ (j ≡ 5) ⊎ (j ≡ 6) ⊎ (j ≡ 7) ⊎ (j ≡ 8) ⊎ (j ≡ 11) =
+               grind only (c5, hj)
+             in
+             elim js [
+               | inl e ↦ grind only (c5, e) | inr (inl e) ↦ grind only (c5, e)
+               | inr (inr (inl e)) ↦ grind only (c5, e) | inr (inr (inr (inl e))) ↦ grind only (c5, e)
+               | inr (inr (inr (inr (inl e)))) ↦ grind only (c5, e) | inr (inr (inr (inr (inr (inl e))))) ↦ grind only (c5, e)
+               | inr (inr (inr (inr (inr (inr (inl e)))))) ↦ grind only (c5, e) | inr (inr (inr (inr (inr (inr (inr e)))))) ↦ grind only (c5, e)
+             ])
+    ]
+
+pub detect_none_in_tag : (pre suf : List ℕ) (k j : ℕ) →
+    1 ≤ k → k ≤ 5 → j < length (tag_of k) →
+    let out = pre ++ (tag_of k ++ suf) in
+    let p = length pre + j in
+    let pv = cond (ltb 0 p) (get_or out (p - 1) 0) 0 in
+    detect_len pv out p ≡ 0
+detect_none_in_tag pre suf k j h1 h5 hj =
+    let tg = tag_of k in
+    let out = pre ++ (tg ++ suf) in
+    let p = length pre + j in
+    let pv = cond (ltb 0 p) (get_or out (p - 1) 0) 0 in
+    let sh = detect_prepend pv pre (tg ++ suf) j in
+    let tp = tag_byte_props k h1 h5 in
+    let cases : (j ≡ 0) ⊎ (j ≡ 1) ⊎ (j ≡ 9) ⊎ (j ≡ 10) ⊎ (j ≡ length tg - 1)
+                ⊎ ((2 ≤ j × j ≤ 8) ⊎ (11 ≤ j × j < length tg - 1)) =
+      omega only (hj, tp.4)
+    in
+    elim cases [
+      | inl j0 ↦
+          let g = get_or-append tg suf 0 0 (omega only tp.4) in
+          let z = detect_zero_not_alnum pv (tg ++ suf) 0 (grind only (g, tp.0)) in
+          grind only (sh, j0, z)
+      | inr (inl j1) ↦
+          let pv_eq : pv ≡ 91 =
+            let g1 = get_or-append_right pre (tg ++ suf) 0 (length pre) omega in
+            let g2 = get_or-append tg suf 0 0 (omega only tp.4) in
+            grind only (j1, g1, g2, tp.0)
+          in
+          let g_r = get_or-append tg suf 0 1 (omega only tp.4) in
+          let g_end = get_or-append tg suf 0 (length tg - 1) (omega only tp.4) in
+          let z = detect_zero_at_R (tg ++ suf) (length tg - 1) (omega only tp.4) (grind only (g_r, tp.1))
+                    (λ t ht1 ht2.
+                      let gt = get_or-append tg suf 0 t (omega only (tp.4, ht2)) in
+                      let na = tp.6 t ht1 ht2 in
+                      grind only (gt, na))
+                    (grind only (g_end, tp.5))
+          in
+          grind only (sh, j1, pv_eq, z)
+      | inr (inr (inl j9)) ↦
+          let g = get_or-append tg suf 0 9 (omega only tp.4) in
+          let z = detect_zero_not_alnum pv (tg ++ suf) 9 (grind only (g, tp.2)) in
+          grind only (sh, j9, z)
+      | inr (inr (inr (inl j10))) ↦
+          let pv_eq : pv ≡ 95 =
+            let g1 = get_or-append_right pre (tg ++ suf) 0 (length pre + 9) omega in
+            let g2 = get_or-append tg suf 0 9 (omega only tp.4) in
+            grind only (j10, g1, g2, tp.2)
+          in
+          let g10 = get_or-append tg suf 0 10 (omega only tp.4) in
+          let g_end = get_or-append tg suf 0 (length tg - 1) (omega only tp.4) in
+          let z = detect_zero_after_underscore (tg ++ suf) 10 (length tg - 1) (omega only tp.4)
+                    (grind only (g10, tp.3))
+                    (λ t ht1 ht2.
+                      let gt = get_or-append tg suf 0 t (omega only (tp.4, ht2)) in
+                      let na = tp.6 t (omega only ht1) ht2 in
+                      grind only (gt, na))
+                    (grind only (g_end, tp.5))
+          in
+          grind only (sh, j10, pv_eq, z)
+      | inr (inr (inr (inr (inl jend)))) ↦
+          let g = get_or-append tg suf 0 (length tg - 1) (omega only tp.4) in
+          let z = detect_zero_not_alnum pv (tg ++ suf) (length tg - 1) (grind only (g, tp.5)) in
+          grind only (sh, jend, z)
+      | inr (inr (inr (inr (inr jmid)))) ↦
+          let pv_eq : pv ≡ get_or tg (j - 1) 0 =
+            let g1 = get_or-append_right pre (tg ++ suf) 0 (length pre + j - 1) (omega only jmid) in
+            let g2 = get_or-append tg suf 0 (j - 1) (omega only (jmid, tp.4)) in
+            grind only (jmid, g1, g2)
+          in
+          let ha = tp.7 j jmid in
+          let z = detect_zero_prev_alnum pv (tg ++ suf) j (grind only (pv_eq, ha)) in
+          grind only (sh, z)
+    ]
+
+-- =========================================================================
+-- 4. Prefix Monotonicity (when mid ends with a non-alphanumeric byte)
+-- =========================================================================
+
+card_scan_mono : (fuel : ℕ) (buf : List ℕ) (pos i digits : ℕ) (prev_sep : Bool) (best : ℕ) →
+    best ≤ i →
+    best ≤ card_scan_go fuel buf pos i digits prev_sep best
+card_scan_mono zero _ _ _ _ _ _ _ = omega
+card_scan_mono (suc k) buf pos i digits prev_sep best hbi =
+    elim (split_bool (is_digit (get_or buf i 0))) [
+      | inr hd ↦
+          let sep = not prev_sep && (eqb (get_or buf i 0) 32 || eqb (get_or buf i 0) 45) in
+          elim (split_bool sep) [
+            | inr hs ↦ grind only (hd, hs)
+            | inl hs ↦
+                let ih = card_scan_mono k buf pos (i + 1) digits true best (omega only hbi) in
+                grind only (hd, hs, ih)
+          ]
+      | inl hd ↦
+          let d2 = digits + 1 in
+          let good = leb 13 d2 && right_ok buf (i + 1) && luhn_valid buf pos (i + 1) in
+          let best2 = cond good (i + 1) best in
+          let hle1 : best ≤ best2 = grind only hbi in
+          let hbi2 : best2 ≤ i + 1 = grind only hbi in
+          elim (split_bool (ltb d2 19)) [
+            | inr hm ↦ grind only (hd, hm, hle1)
+            | inl hm ↦
+                let ih = card_scan_mono k buf pos (i + 1) d2 false best2 hbi2 in
+                grind only (hd, hm, hle1, ih)
+          ]
+    ]
+
+email_domain_mono : (fuel : ℕ) (buf : List ℕ) (i labels cur_len : ℕ) (cur_alpha last_alnum : Bool) (best : ℕ) →
+    best ≤ i →
+    best ≤ email_domain_go fuel buf i labels cur_len cur_alpha last_alnum best
+email_domain_mono zero _ _ _ _ _ _ _ _ = omega
+email_domain_mono (suc k) buf i labels cur_len cur_alpha last_alnum best hbi =
+    elim (split_bool (is_email_domain (get_or buf i 0))) [
+      | inr hdm ↦
+          let dot = eqb (get_or buf i 0) 46 && ltb 0 cur_len && last_alnum in
+          elim (split_bool dot) [
+            | inr hdt ↦ grind only (hdm, hdt)
+            | inl hdt ↦
+                let ih = email_domain_mono k buf (i + 1) (labels + 1) 0 true false best (omega only hbi) in
+                grind only (hdm, hdt, ih)
+          ]
+      | inl hdm ↦
+          let bd = eqb cur_len 0 && not (is_alnum (get_or buf i 0)) in
+          elim (split_bool bd) [
+            | inl hbd ↦ grind only (hdm, hbd)
+            | inr hbd ↦
+                let cur_len2 = cur_len + 1 in
+                let cur_alpha2 = cur_alpha && is_alpha (get_or buf i 0) in
+                let last_alnum2 = is_alnum (get_or buf i 0) in
+                let ve = leb 1 labels && leb 2 cur_len2 && cur_alpha2 && right_ok buf (i + 1) && not (eqb (get_or buf (i + 1) 0) 64) in
+                let best2 = cond ve (i + 1) best in
+                let hle1 : best ≤ best2 = grind only hbi in
+                let hbi2 : best2 ≤ i + 1 = grind only hbi in
+                let ih = email_domain_mono k buf (i + 1) labels cur_len2 cur_alpha2 last_alnum2 best2 hbi2 in
+                grind only (hdm, hbd, hle1, ih)
+          ]
+    ]
+
+secret_tail_mono : (fuel : ℕ) (buf : List ℕ) (i last : ℕ) →
+    last ≤ i →
+    last ≤ secret_tail_go fuel buf i last
+secret_tail_mono zero _ _ _ _ = omega
+secret_tail_mono (suc k) buf i last hli =
+    elim (split_bool (is_secret_char (get_or buf i 0))) [
+      | inr hsc ↦ grind only hsc
+      | inl hsc ↦
+          let good = is_alnum (get_or buf i 0) && right_ok buf (i + 1) in
+          let next_last = cond good (i + 1) last in
+          let hle1 : last ≤ next_last = grind only hli in
+          let hli2 : next_last ≤ i + 1 = grind only hli in
+          let ih = secret_tail_mono k buf (i + 1) next_last hli2 in
+          grind only (hsc, hle1, ih)
+    ]
+
+distinct4_seen4 : (fuel : ℕ) (buf : List ℕ) (i seen c0 c1 c2 : ℕ) →
+    4 ≤ seen →
+    distinct4_go fuel buf i seen c0 c1 c2 ≡ true
+distinct4_seen4 zero _ _ seen _ _ _ h4 = grind only h4
+distinct4_seen4 (suc _) _ _ seen _ _ _ h4 = grind only h4
+
+distinct4_mono : (f1 f2 : ℕ) (buf : List ℕ) (i seen c0 c1 c2 : ℕ) →
+    f1 ≤ f2 →
+    distinct4_go f1 buf i seen c0 c1 c2 ≡ true →
+    distinct4_go f2 buf i seen c0 c1 c2 ≡ true
+distinct4_mono zero f2 buf i seen c0 c1 c2 _ h1 =
+    distinct4_seen4 f2 buf i seen c0 c1 c2 (grind only h1)
+distinct4_mono (suc _) zero _ _ _ _ _ _ hle _ = absurd (omega only hle)
+distinct4_mono (suc k1) (suc k2) buf i seen c0 c1 c2 hle h1 =
+    let c : (seen ≡ 0) ⊎ (seen ≡ 1) ⊎ (seen ≡ 2) ⊎ (seen ≡ 3) ⊎ (4 ≤ seen) = omega in
+    let b = get_or buf i 0 in
+    elim c [
+      | inl s0 ↦
+          let ih = distinct4_mono k1 k2 buf (i + 1) 1 b c1 c2 (omega only hle) (grind only (s0, h1)) in
+          grind only (s0, ih)
+      | inr (inl s1) ↦
+          elim (split_bool (eqb b c0)) [
+            | inl eq ↦
+                let ih = distinct4_mono k1 k2 buf (i + 1) 1 c0 c1 c2 (omega only hle) (grind only (s1, eq, h1)) in
+                grind only (s1, eq, ih)
+            | inr neq ↦
+                let ih = distinct4_mono k1 k2 buf (i + 1) 2 c0 b c2 (omega only hle) (grind only (s1, neq, h1)) in
+                grind only (s1, neq, ih)
+          ]
+      | inr (inr (inl s2)) ↦
+          elim (split_bool (eqb b c0 || eqb b c1)) [
+            | inl eq ↦
+                let ih = distinct4_mono k1 k2 buf (i + 1) 2 c0 c1 c2 (omega only hle) (grind only (s2, eq, h1)) in
+                grind only (s2, eq, ih)
+            | inr neq ↦
+                let ih = distinct4_mono k1 k2 buf (i + 1) 3 c0 c1 b (omega only hle) (grind only (s2, neq, h1)) in
+                grind only (s2, neq, ih)
+          ]
+      | inr (inr (inr (inl s3))) ↦
+          elim (split_bool (eqb b c0 || eqb b c1 || eqb b c2)) [
+            | inr neq ↦ grind only (s3, neq)
+            | inl eq ↦
+                let ih = distinct4_mono k1 k2 buf (i + 1) 3 c0 c1 c2 (omega only hle) (grind only (s3, eq, h1)) in
+                grind only (s3, eq, ih)
+          ]
+      | inr (inr (inr (inr s4))) ↦ grind only s4
+    ]
+
+-- ---- 4a. SSN prefix monotone ----
+
+match_ssn_prefix_mono : (prev : ℕ) (mid extra : List ℕ) (pos : ℕ) →
+    0 < length mid →
+    is_alnum (get_or mid (length mid - 1) 0) ≡ false →
+    0 < match_ssn prev mid pos →
+    0 < match_ssn prev (mid ++ extra) pos
+match_ssn_prefix_mono prev mid extra pos hlen hlast hpos =
+    let pr = (match_ssn_props prev mid pos).1 hpos in
+    let meq : match_ssn prev mid pos ≡ 11 = grind only hpos in
+    let h11 : pos + 11 ≤ length mid = grind only (meq, pr.0) in
+    let hstrict : pos + 11 < length mid =
+      let sp : (pos + 11 < length mid) ⊎ (pos + 11 ≡ length mid) = omega only h11 in
+      elim sp [
+        | inl lt ↦ lt
+        | inr eq ↦ absurd (grind only (eq, meq, pr.3, hlast))
+      ]
+    in
+    let la = length-append mid extra in
+    let e0 = get_or-append mid extra 0 pos (omega only hstrict) in
+    let e1 = get_or-append mid extra 0 (pos + 1) (omega only hstrict) in
+    let e2 = get_or-append mid extra 0 (pos + 2) (omega only hstrict) in
+    let e3 = get_or-append mid extra 0 (pos + 3) (omega only hstrict) in
+    let e4 = get_or-append mid extra 0 (pos + 4) (omega only hstrict) in
+    let e5 = get_or-append mid extra 0 (pos + 5) (omega only hstrict) in
+    let e6 = get_or-append mid extra 0 (pos + 6) (omega only hstrict) in
+    let e7 = get_or-append mid extra 0 (pos + 7) (omega only hstrict) in
+    let e8 = get_or-append mid extra 0 (pos + 8) (omega only hstrict) in
+    let e9 = get_or-append mid extra 0 (pos + 9) (omega only hstrict) in
+    let e10 = get_or-append mid extra 0 (pos + 10) (omega only hstrict) in
+    let e11 = get_or-append mid extra 0 (pos + 11) hstrict in
+    grind only (hpos, hstrict, la, e0, e1, e2, e3, e4, e5, e6, e7, e8, e9, e10, e11)
+
+-- ---- 4b. IPv4 prefix monotone ----
+
+parse_octet_prefix_eq : (mid extra : List ℕ) (p : ℕ) →
+    let l = parse_octet mid p in
+    0 < l →
+    p + l < length mid →
+    is_digit (get_or mid (p + l) 0) ≡ false →
+    parse_octet (mid ++ extra) p ≡ l
+parse_octet_prefix_eq mid extra p hpos hlt hnd =
+    let l = parse_octet mid p in
+    let b = (parse_octet_props mid p).0 in
+    let la = length-append mid extra in
+    let cases : (l ≡ 1) ⊎ (l ≡ 2) ⊎ (l ≡ 3) = omega only (hpos, b) in
+    elim cases [
+      | inl c1 ↦
+          let e0 = get_or-append mid extra 0 p (omega only (c1, hlt)) in
+          let e1 = get_or-append mid extra 0 (p + 1) (omega only (c1, hlt)) in
+          grind only (c1, hlt, hnd, la, e0, e1)
+      | inr (inl c2) ↦
+          let e0 = get_or-append mid extra 0 p (omega only (c2, hlt)) in
+          let e1 = get_or-append mid extra 0 (p + 1) (omega only (c2, hlt)) in
+          let e2 = get_or-append mid extra 0 (p + 2) (omega only (c2, hlt)) in
+          grind only (c2, hlt, hnd, la, e0, e1, e2)
+      | inr (inr c3) ↦
+          let e0 = get_or-append mid extra 0 p (omega only (c3, hlt)) in
+          let e1 = get_or-append mid extra 0 (p + 1) (omega only (c3, hlt)) in
+          let e2 = get_or-append mid extra 0 (p + 2) (omega only (c3, hlt)) in
+          grind only (c3, hlt, la, e0, e1, e2)
+    ]
+
+match_ipv4_prefix_mono : (prev : ℕ) (mid extra : List ℕ) (pos : ℕ) →
+    0 < length mid →
+    is_alnum (get_or mid (length mid - 1) 0) ≡ false →
+    0 < match_ipv4 prev mid pos →
+    0 < match_ipv4 prev (mid ++ extra) pos
+match_ipv4_prefix_mono prev mid extra pos hlen hlast hpos =
+    let pr = (match_ipv4_props prev mid pos).1 hpos in
+    let l1 = parse_octet mid pos in
+    let q2 = pos + l1 + 1 in
+    let l2 = parse_octet mid q2 in
+    let q3 = q2 + l2 + 1 in
+    let l3 = parse_octet mid q3 in
+    let q4 = q3 + l3 + 1 in
+    let l4 = parse_octet mid q4 in
+    let end = q4 + l4 in
+    let b0 = left_ok prev in
+    let b1 = ltb 0 l1 && ltb (pos + l1) (length mid) && eqb (get_or mid (pos + l1) 0) 46 in
+    let b2 = ltb 0 l2 && ltb (q2 + l2) (length mid) && eqb (get_or mid (q2 + l2) 0) 46 in
+    let b3 = ltb 0 l3 && ltb (q3 + l3) (length mid) && eqb (get_or mid (q3 + l3) 0) 46 in
+    let b4 = ltb 0 l4 && right_ok mid end in
+    elim (split_bool b0) [
+      | inr f0 ↦ absurd (grind only (f0, hpos))
+      | inl t0 ↦
+          elim (split_bool b1) [
+            | inr f1 ↦ absurd (grind only (t0, f1, hpos))
+            | inl t1 ↦
+                elim (split_bool b2) [
+                  | inr f2 ↦ absurd (grind only (t0, t1, f2, hpos))
+                  | inl t2 ↦
+                      elim (split_bool b3) [
+                        | inr f3 ↦ absurd (grind only (t0, t1, t2, f3, hpos))
+                        | inl t3 ↦
+                            elim (split_bool b4) [
+                              | inr f4 ↦ absurd (grind only (t0, t1, t2, t3, f4, hpos))
+                              | inl t4 ↦
+                                  let n_eq : match_ipv4 prev mid pos ≡ end - pos = grind only (t0, t1, t2, t3, t4) in
+                                  let end_le : end ≤ length mid = grind only (n_eq, pr.0) in
+                                  let end_lt : end < length mid =
+                                    let sp : (end < length mid) ⊎ (end ≡ length mid) = omega only end_le in
+                                    elim sp [
+                                      | inl lt ↦ lt
+                                      | inr eq ↦ absurd (grind only (eq, n_eq, pr.3, hlast))
+                                    ]
+                                  in
+                                  let eq1 = parse_octet_prefix_eq mid extra pos (grind only t1) (grind only t1) (grind only t1) in
+                                  let eq2 = parse_octet_prefix_eq mid extra q2 (grind only t2) (grind only t2) (grind only t2) in
+                                  let eq3 = parse_octet_prefix_eq mid extra q3 (grind only t3) (grind only t3) (grind only t3) in
+                                  let eq4 = parse_octet_prefix_eq mid extra q4 (grind only t4) end_lt (grind only t4) in
+                                  let d1 = get_or-append mid extra 0 (pos + l1) (grind only t1) in
+                                  let d2 = get_or-append mid extra 0 (q2 + l2) (grind only t2) in
+                                  let d3 = get_or-append mid extra 0 (q3 + l3) (grind only t3) in
+                                  let ge = get_or-append mid extra 0 end end_lt in
+                                  let la = length-append mid extra in
+                                  grind only (t0, t1, t2, t3, t4, eq1, eq2, eq3, eq4, d1, d2, d3, ge, la)
+                            ]
+                      ]
+                ]
+          ]
+    ]
+
+-- ---- 4c. Card prefix monotone ----
+
+card_scan_prefix_le : (f1 f2 : ℕ) (mid extra : List ℕ) (pos i digits : ℕ) (prev_sep : Bool) (best : ℕ) →
+    0 < length mid →
+    is_alnum (get_or mid (length mid - 1) 0) ≡ false →
+    pos ≤ i →
+    best ≤ i →
+    f1 ≤ f2 →
+    i + f1 ≤ length mid →
+    card_scan_go f1 mid pos i digits prev_sep best
+    ≤ card_scan_go f2 (mid ++ extra) pos i digits prev_sep best
+card_scan_prefix_le zero f2 mid extra pos i digits prev_sep best _ _ _ hbi _ _ =
+    card_scan_mono f2 (mid ++ extra) pos i digits prev_sep best hbi
+card_scan_prefix_le (suc _) zero _ _ _ _ _ _ _ _ _ _ _ hle _ = absurd (omega only hle)
+card_scan_prefix_le (suc k1) (suc k2) mid extra pos i digits prev_sep best hlen hlast hpi hbi hle hbd =
+    let g = get_or-append mid extra 0 i (omega only hbd) in
+    let c : (i + 1 < length mid) ⊎ (i + 1 ≡ length mid) = omega only hbd in
+    elim c [
+      | inr i_end ↦
+          let k1_0 : k1 ≡ 0 = omega only (hbd, i_end) in
+          let hnd : is_digit (get_or mid i 0) ≡ false = grind only (i_end, hlast) in
+          let sep = not prev_sep && (eqb (get_or mid i 0) 32 || eqb (get_or mid i 0) 45) in
+          elim (split_bool sep) [
+            | inr hs ↦ grind only (g, hnd, hs)
+            | inl hs ↦
+                let m = card_scan_mono k2 (mid ++ extra) pos (i + 1) digits true best (omega only hbi) in
+                grind only (k1_0, g, hnd, hs, m)
+          ]
+      | inl i_lt ↦
+          elim (split_bool (is_digit (get_or mid i 0))) [
+            | inr hd ↦
+                let sep = not prev_sep && (eqb (get_or mid i 0) 32 || eqb (get_or mid i 0) 45) in
+                elim (split_bool sep) [
+                  | inr hs ↦ grind only (g, hd, hs)
+                  | inl hs ↦
+                      let ih = card_scan_prefix_le k1 k2 mid extra pos (i + 1) digits true best hlen hlast (omega only hpi) (omega only hbi) (omega only hle) (omega only hbd) in
+                      grind only (g, hd, hs, ih)
+                ]
+            | inl hd ↦
+                let gnext = get_or-append mid extra 0 (i + 1) i_lt in
+                let lv = luhn_valid_prefix mid extra pos (i + 1) (omega only hpi) (omega only i_lt) in
+                let d2 = digits + 1 in
+                let good = leb 13 d2 && right_ok mid (i + 1) && luhn_valid mid pos (i + 1) in
+                let best2 = cond good (i + 1) best in
+                let hbi2 : best2 ≤ i + 1 = grind only hbi in
+                elim (split_bool (ltb d2 19)) [
+                  | inr hm ↦ grind only (g, hd, gnext, lv, hm)
+                  | inl hm ↦
+                      let ih = card_scan_prefix_le k1 k2 mid extra pos (i + 1) d2 false best2 hlen hlast (omega only hpi) hbi2 (omega only hle) (omega only hbd) in
+                      grind only (g, hd, gnext, lv, hm, ih)
+                ]
+          ]
+    ]
+
+match_card_prefix_mono : (prev : ℕ) (mid extra : List ℕ) (pos : ℕ) →
+    0 < length mid →
+    is_alnum (get_or mid (length mid - 1) 0) ≡ false →
+    0 < match_card prev mid pos →
+    0 < match_card prev (mid ++ extra) pos
+match_card_prefix_mono prev mid extra pos hlen hlast hpos =
+    let pr = (match_card_props prev mid pos).1 hpos in
+    let plt : pos < length mid = omega only (hpos, pr.0) in
+    let la = length-append mid extra in
+    let g0 = get_or-append mid extra 0 pos plt in
+    let f1 = min (length mid) (pos + 37) - pos in
+    let f2 = min (length (mid ++ extra)) (pos + 37) - pos in
+    let fle : f1 ≤ f2 = grind only la in
+    let cs = card_scan_prefix_le f1 f2 mid extra pos pos 0 false 0 hlen hlast omega omega fle (omega only plt) in
+    grind only (hpos, plt, la, g0, cs)
+
+-- ---- 4d. Email prefix monotone ----
+
+email_local_stop_prefix : (f1 f2 : ℕ) (mid extra : List ℕ) (i : ℕ) →
+    f1 ≤ f2 →
+    i + f1 ≤ length mid →
+    let e = email_local_go f1 mid i in
+    e < length mid →
+    is_email_local (get_or mid e 0) ≡ false →
+    email_local_go f2 (mid ++ extra) i ≡ e
+email_local_stop_prefix zero zero _ _ _ _ _ _ _ = refl
+email_local_stop_prefix zero (suc _) mid extra i _ _ hlt hstop =
+    let g = get_or-append mid extra 0 i hlt in
+    grind only (g, hstop)
+email_local_stop_prefix (suc _) zero _ _ _ hle _ _ _ = absurd (omega only hle)
+email_local_stop_prefix (suc k1) (suc k2) mid extra i hle hbd hlt hstop =
+    let g = get_or-append mid extra 0 i (omega only hbd) in
+    elim (split_bool (is_email_local (get_or mid i 0))) [
+      | inr h ↦ grind only (g, h)
+      | inl h ↦
+          let ih = email_local_stop_prefix k1 k2 mid extra (i + 1) (omega only hle) (omega only hbd) (grind only (h, hlt)) (grind only (h, hstop)) in
+          grind only (g, h, ih)
+    ]
+
+email_domain_prefix_le : (f1 f2 : ℕ) (mid extra : List ℕ) (i labels cur_len : ℕ) (cur_alpha last_alnum : Bool) (best : ℕ) →
+    0 < length mid →
+    is_alnum (get_or mid (length mid - 1) 0) ≡ false →
+    best ≤ i →
+    f1 ≤ f2 →
+    i + f1 ≤ length mid →
+    email_domain_go f1 mid i labels cur_len cur_alpha last_alnum best
+    ≤ email_domain_go f2 (mid ++ extra) i labels cur_len cur_alpha last_alnum best
+email_domain_prefix_le zero f2 mid extra i labels cur_len cur_alpha last_alnum best _ _ hbi _ _ =
+    email_domain_mono f2 (mid ++ extra) i labels cur_len cur_alpha last_alnum best hbi
+email_domain_prefix_le (suc _) zero _ _ _ _ _ _ _ _ _ _ _ hle _ = absurd (omega only hle)
+email_domain_prefix_le (suc k1) (suc k2) mid extra i labels cur_len cur_alpha last_alnum best hlen hlast hbi hle hbd =
+    let g = get_or-append mid extra 0 i (omega only hbd) in
+    let c : (i + 1 < length mid) ⊎ (i + 1 ≡ length mid) = omega only hbd in
+    elim c [
+      | inr i_end ↦
+          let k1_0 : k1 ≡ 0 = omega only (hbd, i_end) in
+          let hna : is_alpha (get_or mid i 0) ≡ false = grind only (i_end, hlast) in
+          elim (split_bool (is_email_domain (get_or mid i 0))) [
+            | inr hdm ↦
+                let dot = eqb (get_or mid i 0) 46 && ltb 0 cur_len && last_alnum in
+                elim (split_bool dot) [
+                  | inr hdt ↦ grind only (g, hdm, hdt)
+                  | inl hdt ↦
+                      let m = email_domain_mono k2 (mid ++ extra) (i + 1) (labels + 1) 0 true false best (omega only hbi) in
+                      grind only (k1_0, g, hdm, hdt, m)
+                ]
+            | inl hdm ↦
+                let bd = eqb cur_len 0 && not (is_alnum (get_or mid i 0)) in
+                elim (split_bool bd) [
+                  | inl hbd1 ↦ grind only (g, hdm, hbd1)
+                  | inr hbd1 ↦
+                      let cur_len2 = cur_len + 1 in
+                      let cur_alpha2 = cur_alpha && is_alpha (get_or mid i 0) in
+                      let last_alnum2 = is_alnum (get_or mid i 0) in
+                      let m = email_domain_mono k2 (mid ++ extra) (i + 1) labels cur_len2 cur_alpha2 last_alnum2 best (omega only hbi) in
+                      grind only (k1_0, g, hdm, hbd1, hna, m)
+                ]
+          ]
+      | inl i_lt ↦
+          elim (split_bool (is_email_domain (get_or mid i 0))) [
+            | inr hdm ↦
+                let dot = eqb (get_or mid i 0) 46 && ltb 0 cur_len && last_alnum in
+                elim (split_bool dot) [
+                  | inr hdt ↦ grind only (g, hdm, hdt)
+                  | inl hdt ↦
+                      let ih = email_domain_prefix_le k1 k2 mid extra (i + 1) (labels + 1) 0 true false best hlen hlast (omega only hbi) (omega only hle) (omega only hbd) in
+                      grind only (g, hdm, hdt, ih)
+                ]
+            | inl hdm ↦
+                let bd = eqb cur_len 0 && not (is_alnum (get_or mid i 0)) in
+                elim (split_bool bd) [
+                  | inl hbd1 ↦ grind only (g, hdm, hbd1)
+                  | inr hbd1 ↦
+                      let gnext = get_or-append mid extra 0 (i + 1) i_lt in
+                      let cur_len2 = cur_len + 1 in
+                      let cur_alpha2 = cur_alpha && is_alpha (get_or mid i 0) in
+                      let last_alnum2 = is_alnum (get_or mid i 0) in
+                      let ve = leb 1 labels && leb 2 cur_len2 && cur_alpha2 && right_ok mid (i + 1) && not (eqb (get_or mid (i + 1) 0) 64) in
+                      let best2 = cond ve (i + 1) best in
+                      let hbi2 : best2 ≤ i + 1 = grind only hbi in
+                      let ih = email_domain_prefix_le k1 k2 mid extra (i + 1) labels cur_len2 cur_alpha2 last_alnum2 best2 hlen hlast hbi2 (omega only hle) (omega only hbd) in
+                      grind only (g, hdm, hbd1, gnext, ih)
+                ]
+          ]
+    ]
+
+match_email_prefix_mono : (prev : ℕ) (mid extra : List ℕ) (pos : ℕ) →
+    0 < length mid →
+    is_alnum (get_or mid (length mid - 1) 0) ≡ false →
+    0 < match_email prev mid pos →
+    0 < match_email prev (mid ++ extra) pos
+match_email_prefix_mono prev mid extra pos hlen hlast hpos =
+    let buf2 = mid ++ extra in
+    let la = length-append mid extra in
+    let lf1 = min (length mid) (pos + 64) - pos in
+    let lf2 = min (length buf2) (pos + 64) - pos in
+    let at_pos = email_local_go lf1 mid pos in
+    let d0 = at_pos + 1 in
+    let df1 = min (length mid) (pos + MAX_TOKEN_LEN) - d0 in
+    let df2 = min (length buf2) (pos + MAX_TOKEN_LEN) - d0 in
+    let b0 = left_ok prev && ltb pos (length mid) && is_alnum (get_or mid pos 0) in
+    let b1 = ltb pos at_pos && ltb at_pos (length mid) && eqb (get_or mid at_pos 0) 64 && is_alnum (get_or mid (at_pos - 1) 0) in
+    elim (split_bool b0) [
+      | inr f0 ↦ absurd (grind only (f0, hpos))
+      | inl t0 ↦
+          elim (split_bool b1) [
+            | inr f1 ↦ absurd (grind only (t0, f1, hpos))
+            | inl t1 ↦
+                let plt : pos < length mid = grind only t0 in
+                let at_lt : at_pos < length mid = grind only t1 in
+                let g0 = get_or-append mid extra 0 pos plt in
+                let g_at = get_or-append mid extra 0 at_pos at_lt in
+                let g_prev = get_or-append mid extra 0 (at_pos - 1) (omega only at_lt) in
+                let at_eq = email_local_stop_prefix lf1 lf2 mid extra pos (grind only la) (omega only plt) at_lt (grind only t1) in
+                let dom_le = email_domain_prefix_le df1 df2 mid extra d0 0 0 true false 0 hlen hlast omega (grind only la) (omega only at_lt) in
+                grind only (t0, t1, hpos, la, g0, g_at, g_prev, at_eq, dom_le)
+          ]
+    ]
+
+-- ---- 4e. Secret prefix monotone ----
+
+secret_tail_prefix_le : (f1 f2 : ℕ) (mid extra : List ℕ) (i last : ℕ) →
+    0 < length mid →
+    is_alnum (get_or mid (length mid - 1) 0) ≡ false →
+    last ≤ i →
+    f1 ≤ f2 →
+    i + f1 ≤ length mid →
+    secret_tail_go f1 mid i last ≤ secret_tail_go f2 (mid ++ extra) i last
+secret_tail_prefix_le zero f2 mid extra i last _ _ hli _ _ =
+    secret_tail_mono f2 (mid ++ extra) i last hli
+secret_tail_prefix_le (suc _) zero _ _ _ _ _ _ _ hle _ = absurd (omega only hle)
+secret_tail_prefix_le (suc k1) (suc k2) mid extra i last hlen hlast hli hle hbd =
+    let g = get_or-append mid extra 0 i (omega only hbd) in
+    let c : (i + 1 < length mid) ⊎ (i + 1 ≡ length mid) = omega only hbd in
+    elim c [
+      | inr i_end ↦
+          let k1_0 : k1 ≡ 0 = omega only (hbd, i_end) in
+          let hna : is_alnum (get_or mid i 0) ≡ false = grind only (i_end, hlast) in
+          elim (split_bool (is_secret_char (get_or mid i 0))) [
+            | inr hsc ↦ grind only (g, hsc)
+            | inl hsc ↦
+                let m = secret_tail_mono k2 (mid ++ extra) (i + 1) last (omega only hli) in
+                grind only (k1_0, g, hsc, hna, m)
+          ]
+      | inl i_lt ↦
+          elim (split_bool (is_secret_char (get_or mid i 0))) [
+            | inr hsc ↦ grind only (g, hsc)
+            | inl hsc ↦
+                let gnext = get_or-append mid extra 0 (i + 1) i_lt in
+                let good = is_alnum (get_or mid i 0) && right_ok mid (i + 1) in
+                let next_last = cond good (i + 1) last in
+                let hli2 : next_last ≤ i + 1 = grind only hli in
+                let ih = secret_tail_prefix_le k1 k2 mid extra (i + 1) next_last hlen hlast hli2 (omega only hle) (omega only hbd) in
+                grind only (g, hsc, gnext, ih)
+          ]
+    ]
+
+secret_seg_stop_prefix : (f1 f2 : ℕ) (mid extra : List ℕ) (i : ℕ) →
+    f1 ≤ f2 →
+    i + f1 ≤ length mid →
+    let e = secret_seg_go f1 mid i in
+    e < length mid →
+    is_secret_char (get_or mid e 0) ≡ false →
+    secret_seg_go f2 (mid ++ extra) i ≡ e
+secret_seg_stop_prefix zero zero _ _ _ _ _ _ _ = refl
+secret_seg_stop_prefix zero (suc _) mid extra i _ _ hlt hstop =
+    let g = get_or-append mid extra 0 i hlt in
+    grind only (g, hstop)
+secret_seg_stop_prefix (suc _) zero _ _ _ hle _ _ _ = absurd (omega only hle)
+secret_seg_stop_prefix (suc k1) (suc k2) mid extra i hle hbd hlt hstop =
+    let g = get_or-append mid extra 0 i (omega only hbd) in
+    elim (split_bool (is_secret_char (get_or mid i 0))) [
+      | inr h ↦ grind only (g, h)
+      | inl h ↦
+          let ih = secret_seg_stop_prefix k1 k2 mid extra (i + 1) (omega only hle) (omega only hbd) (grind only (h, hlt)) (grind only (h, hstop)) in
+          grind only (g, h, ih)
+    ]
+
+match_sk_prefix_mono : (prev : ℕ) (mid extra : List ℕ) (pos : ℕ) →
+    0 < length mid →
+    is_alnum (get_or mid (length mid - 1) 0) ≡ false →
+    0 < match_sk prev mid pos →
+    0 < match_sk prev (mid ++ extra) pos
+match_sk_prefix_mono prev mid extra pos hlen hlast hpos =
+    let buf2 = mid ++ extra in
+    let la = length-append mid extra in
+    let c0 = left_ok prev && not (eqb prev 95) && leb (pos + 3) (length mid)
+             && eqb (get_or mid pos 0) 115 && eqb (get_or mid (pos + 1) 0) 107 && eqb (get_or mid (pos + 2) 0) 45 in
+    elim (split_bool c0) [
+      | inr f0 ↦ absurd (grind only (f0, hpos))
+      | inl t0 ↦
+          let h3 : pos + 3 ≤ length mid = grind only t0 in
+          let g0 = get_or-append mid extra 0 pos (omega only h3) in
+          let g1 = get_or-append mid extra 0 (pos + 1) (omega only h3) in
+          let g2 = get_or-append mid extra 0 (pos + 2) (omega only h3) in
+          let lim1 = min (length mid) (pos + MAX_TOKEN_LEN) in
+          let lim2 = min (length buf2) (pos + MAX_TOKEN_LEN) in
+          let f1 = lim1 - (pos + 3) in
+          let f2 = lim2 - (pos + 3) in
+          let end1 = secret_tail_go f1 mid (pos + 3) 0 in
+          let end2 = secret_tail_go f2 buf2 (pos + 3) 0 in
+          let ele = secret_tail_prefix_le f1 f2 mid extra (pos + 3) 0 hlen hlast omega (grind only la) (omega only h3) in
+          let tp1 = secret_tail_props f1 mid pos (pos + 3) 0 lim1 omega (omega only h3) (inl refl) in
+          let tp2 = secret_tail_props f2 buf2 pos (pos + 3) 0 lim2 omega (grind only (h3, la)) (inl refl) in
+          let c1 = leb (pos + 19) end1 && right_ok mid end1 && distinct4 mid (pos + 3) end1 in
+          elim (split_bool c1) [
+            | inr f1c ↦ absurd (grind only (t0, f1c, hpos))
+            | inl t1 ↦
+                elim tp1 [
+                  | inl z1 ↦ absurd (grind only (t1, z1))
+                  | inr ok1 ↦
+                      elim tp2 [
+                        | inl z2 ↦ absurd (grind only (t1, ele, z2))
+                        | inr ok2 ↦
+                            let d4_pre = distinct4_go_prefix (end1 - (pos + 3)) (pos + 3) 0 0 0 0 mid extra (omega only (h3, ok1.1)) in
+                            let d4_m = distinct4_mono (end1 - (pos + 3)) (end2 - (pos + 3)) buf2 (pos + 3) 0 0 0 0 (omega only ele) (grind only (t1, d4_pre)) in
+                            grind only (t0, t1, la, g0, g1, g2, ele, ok2.3, d4_m)
+                      ]
+                ]
+          ]
+    ]
+
+match_ghp_prefix_mono : (prev : ℕ) (mid extra : List ℕ) (pos : ℕ) →
+    0 < length mid →
+    is_alnum (get_or mid (length mid - 1) 0) ≡ false →
+    0 < match_ghp prev mid pos →
+    0 < match_ghp prev (mid ++ extra) pos
+match_ghp_prefix_mono prev mid extra pos hlen hlast hpos =
+    let buf2 = mid ++ extra in
+    let la = length-append mid extra in
+    let c0 = left_ok prev && not (eqb prev 95) && leb (pos + 4) (length mid)
+             && eqb (get_or mid pos 0) 103 && eqb (get_or mid (pos + 1) 0) 104
+             && eqb (get_or mid (pos + 2) 0) 112 && eqb (get_or mid (pos + 3) 0) 95 in
+    elim (split_bool c0) [
+      | inr f0 ↦ absurd (grind only (f0, hpos))
+      | inl t0 ↦
+          let h4 : pos + 4 ≤ length mid = grind only t0 in
+          let g0 = get_or-append mid extra 0 pos (omega only h4) in
+          let g1 = get_or-append mid extra 0 (pos + 1) (omega only h4) in
+          let g2 = get_or-append mid extra 0 (pos + 2) (omega only h4) in
+          let g3 = get_or-append mid extra 0 (pos + 3) (omega only h4) in
+          let lim1 = min (length mid) (pos + MAX_TOKEN_LEN) in
+          let lim2 = min (length buf2) (pos + MAX_TOKEN_LEN) in
+          let f1 = lim1 - (pos + 4) in
+          let f2 = lim2 - (pos + 4) in
+          let end1 = secret_tail_go f1 mid (pos + 4) 0 in
+          let end2 = secret_tail_go f2 buf2 (pos + 4) 0 in
+          let ele = secret_tail_prefix_le f1 f2 mid extra (pos + 4) 0 hlen hlast omega (grind only la) (omega only h4) in
+          let tp1 = secret_tail_props f1 mid pos (pos + 4) 0 lim1 omega (omega only h4) (inl refl) in
+          let tp2 = secret_tail_props f2 buf2 pos (pos + 4) 0 lim2 omega (grind only (h4, la)) (inl refl) in
+          let c1 = leb (pos + 24) end1 && right_ok mid end1 && distinct4 mid (pos + 4) end1 in
+          elim (split_bool c1) [
+            | inr f1c ↦ absurd (grind only (t0, f1c, hpos))
+            | inl t1 ↦
+                elim tp1 [
+                  | inl z1 ↦ absurd (grind only (t1, z1))
+                  | inr ok1 ↦
+                      elim tp2 [
+                        | inl z2 ↦ absurd (grind only (t1, ele, z2))
+                        | inr ok2 ↦
+                            let d4_pre = distinct4_go_prefix (end1 - (pos + 4)) (pos + 4) 0 0 0 0 mid extra (omega only (h4, ok1.1)) in
+                            let d4_m = distinct4_mono (end1 - (pos + 4)) (end2 - (pos + 4)) buf2 (pos + 4) 0 0 0 0 (omega only ele) (grind only (t1, d4_pre)) in
+                            grind only (t0, t1, la, g0, g1, g2, g3, ele, ok2.3, d4_m)
+                      ]
+                ]
+          ]
+    ]
+
+match_akia_prefix_mono : (prev : ℕ) (mid extra : List ℕ) (pos : ℕ) →
+    0 < length mid →
+    is_alnum (get_or mid (length mid - 1) 0) ≡ false →
+    0 < match_akia prev mid pos →
+    0 < match_akia prev (mid ++ extra) pos
+match_akia_prefix_mono prev mid extra pos hlen hlast hpos =
+    let pr = (match_akia_props prev mid pos).1 hpos in
+    let meq : match_akia prev mid pos ≡ 20 = grind only hpos in
+    let h20 : pos + 20 ≤ length mid = grind only (meq, pr.0) in
+    let hstrict : pos + 20 < length mid =
+      let sp : (pos + 20 < length mid) ⊎ (pos + 20 ≡ length mid) = omega only h20 in
+      elim sp [
+        | inl lt ↦ lt
+        | inr eq ↦ absurd (grind only (eq, meq, pr.3, hlast))
+      ]
+    in
+    let la = length-append mid extra in
+    let g0 = get_or-append mid extra 0 pos (omega only hstrict) in
+    let g1 = get_or-append mid extra 0 (pos + 1) (omega only hstrict) in
+    let g2 = get_or-append mid extra 0 (pos + 2) (omega only hstrict) in
+    let g3 = get_or-append mid extra 0 (pos + 3) (omega only hstrict) in
+    let ab = akia_body_prefix 16 (pos + 4) mid extra (omega only hstrict) in
+    let g20 = get_or-append mid extra 0 (pos + 20) hstrict in
+    grind only (hpos, hstrict, la, g0, g1, g2, g3, ab, g20)
+
+match_jwt_prefix_mono : (prev : ℕ) (mid extra : List ℕ) (pos : ℕ) →
+    0 < length mid →
+    is_alnum (get_or mid (length mid - 1) 0) ≡ false →
+    0 < match_jwt prev mid pos →
+    0 < match_jwt prev (mid ++ extra) pos
+match_jwt_prefix_mono prev mid extra pos hlen hlast hpos =
+    let buf2 = mid ++ extra in
+    let la = length-append mid extra in
+    let lim1 = min (length mid) (pos + MAX_TOKEN_LEN) in
+    let lim2 = min (length buf2) (pos + MAX_TOKEN_LEN) in
+    let f1a = lim1 - (pos + 3) in
+    let f2a = lim2 - (pos + 3) in
+    let q1 = secret_seg_go f1a mid (pos + 3) in
+    let b1 = secret_seg_bound f1a mid (pos + 3) in
+    let f1b = lim1 - (q1 + 1) in
+    let f2b = lim2 - (q1 + 1) in
+    let q2 = secret_seg_go f1b mid (q1 + 1) in
+    let b2 = secret_seg_bound f1b mid (q1 + 1) in
+    let f1c = lim1 - (q2 + 1) in
+    let f2c = lim2 - (q2 + 1) in
+    let end1 = secret_tail_go f1c mid (q2 + 1) 0 in
+    let end2 = secret_tail_go f2c buf2 (q2 + 1) 0 in
+    let c0 = left_ok prev && not (eqb prev 95) && leb (pos + 17) (length mid)
+             && eqb (get_or mid pos 0) 101 && eqb (get_or mid (pos + 1) 0) 121 && eqb (get_or mid (pos + 2) 0) 74 in
+    let c1 = leb (pos + 7) q1 && ltb q1 lim1 && eqb (get_or mid q1 0) 46 in
+    let c2 = leb (q1 + 5) q2 && ltb q2 lim1 && eqb (get_or mid q2 0) 46 in
+    let c3 = leb (q2 + 5) end1 && right_ok mid end1 in
+    elim (split_bool c0) [
+      | inr f0 ↦ absurd (grind only (f0, hpos))
+      | inl t0 ↦
+          elim (split_bool c1) [
+            | inr f1x ↦ absurd (grind only (t0, f1x, hpos))
+            | inl t1 ↦
+                elim (split_bool c2) [
+                  | inr f2x ↦ absurd (grind only (t0, t1, f2x, hpos))
+                  | inl t2 ↦
+                      elim (split_bool c3) [
+                        | inr f3x ↦ absurd (grind only (t0, t1, t2, f3x, hpos))
+                        | inl t3 ↦
+                            let h17 : pos + 17 ≤ length mid = grind only t0 in
+                            let q1_lt : q1 < length mid = grind only t1 in
+                            let q2_lt : q2 < length mid = grind only t2 in
+                            let g0 = get_or-append mid extra 0 pos (omega only h17) in
+                            let g1 = get_or-append mid extra 0 (pos + 1) (omega only h17) in
+                            let g2 = get_or-append mid extra 0 (pos + 2) (omega only h17) in
+                            let gq1 = get_or-append mid extra 0 q1 q1_lt in
+                            let gq2 = get_or-append mid extra 0 q2 q2_lt in
+                            let eq1 = secret_seg_stop_prefix f1a f2a mid extra (pos + 3) (grind only la) (omega only h17) q1_lt (grind only t1) in
+                            let eq2 = secret_seg_stop_prefix f1b f2b mid extra (q1 + 1) (grind only la) (omega only q1_lt) q2_lt (grind only t2) in
+                            let ele = secret_tail_prefix_le f1c f2c mid extra (q2 + 1) 0 hlen hlast omega (grind only la) (omega only q2_lt) in
+                            let tp2 = secret_tail_props f2c buf2 pos (q2 + 1) 0 lim2 (omega only (b1.0, b2.0)) (grind only (t2, la)) (inl refl) in
+                            elim tp2 [
+                              | inl z2 ↦ absurd (grind only (t3, ele, z2))
+                              | inr ok2 ↦
+                                  grind only (t0, t1, t2, t3, la, g0, g1, g2, gq1, gq2, eq1, eq2, ele, ok2.3, b1.0, b2.0)
+                            ]
+                      ]
+                ]
+          ]
+    ]
+
+match_secret_prefix_mono : (prev : ℕ) (mid extra : List ℕ) (pos : ℕ) →
+    0 < length mid →
+    is_alnum (get_or mid (length mid - 1) 0) ≡ false →
+    0 < match_secret prev mid pos →
+    0 < match_secret prev (mid ++ extra) pos
+match_secret_prefix_mono prev mid extra pos hlen hlast hpos =
+    let c1 : (0 < match_sk prev mid pos) ⊎ (match_sk prev mid pos ≡ 0) = omega in
+    elim c1 [
+      | inl h1 ↦
+          let m = match_sk_prefix_mono prev mid extra pos hlen hlast h1 in
+          grind only m
+      | inr z1 ↦
+          let c2 : (0 < match_ghp prev mid pos) ⊎ (match_ghp prev mid pos ≡ 0) = omega in
+          elim c2 [
+            | inl h2 ↦
+                let m = match_ghp_prefix_mono prev mid extra pos hlen hlast h2 in
+                grind only m
+            | inr z2 ↦
+                let c3 : (0 < match_akia prev mid pos) ⊎ (match_akia prev mid pos ≡ 0) = omega in
+                elim c3 [
+                  | inl h3 ↦
+                      let m = match_akia_prefix_mono prev mid extra pos hlen hlast h3 in
+                      grind only m
+                  | inr z3 ↦
+                      let h4 : 0 < match_jwt prev mid pos = grind only (z1, z2, z3, hpos) in
+                      let m = match_jwt_prefix_mono prev mid extra pos hlen hlast h4 in
+                      grind only m
+                ]
+          ]
+    ]
+
+pick_best_gt0 : (l1 l2 l3 l4 l5 : ℕ) →
+    ((0 < l1) ⊎ (0 < l2) ⊎ (0 < l3) ⊎ (0 < l4) ⊎ (0 < l5)) →
+    0 < (pick_best l1 l2 l3 l4 l5).1
+pick_best_gt0 l1 l2 l3 l4 l5 h =
+    elim h [
+      | inl p ↦ grind only p
+      | inr (inl p) ↦ grind only p
+      | inr (inr (inl p)) ↦ grind only p
+      | inr (inr (inr (inl p))) ↦ grind only p
+      | inr (inr (inr (inr p))) ↦ grind only p
+    ]
+
+pub detect_prefix_monotone : (prev : ℕ) (mid extra : List ℕ) (pos : ℕ) →
+    0 < length mid →
+    is_alnum (get_or mid (length mid - 1) 0) ≡ false →
+    0 < detect_len prev mid pos →
+    0 < detect_len prev (mid ++ extra) pos
+detect_prefix_monotone prev mid extra pos hlen hlast hpos =
+    let buf2 = mid ++ extra in
+    let w = pick_best_pos (match_secret prev mid pos) (match_card prev mid pos) (match_email prev mid pos) (match_ssn prev mid pos) (match_ipv4 prev mid pos) hpos in
+    elim w [
+      | inl p ↦
+          pick_best_gt0 (match_secret prev buf2 pos) (match_card prev buf2 pos) (match_email prev buf2 pos) (match_ssn prev buf2 pos) (match_ipv4 prev buf2 pos)
+            (inl (match_secret_prefix_mono prev mid extra pos hlen hlast p.2))
+      | inr (inl p) ↦
+          pick_best_gt0 (match_secret prev buf2 pos) (match_card prev buf2 pos) (match_email prev buf2 pos) (match_ssn prev buf2 pos) (match_ipv4 prev buf2 pos)
+            (inr (inl (match_card_prefix_mono prev mid extra pos hlen hlast p.2)))
+      | inr (inr (inl p)) ↦
+          pick_best_gt0 (match_secret prev buf2 pos) (match_card prev buf2 pos) (match_email prev buf2 pos) (match_ssn prev buf2 pos) (match_ipv4 prev buf2 pos)
+            (inr (inr (inl (match_email_prefix_mono prev mid extra pos hlen hlast p.2))))
+      | inr (inr (inr (inl p))) ↦
+          pick_best_gt0 (match_secret prev buf2 pos) (match_card prev buf2 pos) (match_email prev buf2 pos) (match_ssn prev buf2 pos) (match_ipv4 prev buf2 pos)
+            (inr (inr (inr (inl (match_ssn_prefix_mono prev mid extra pos hlen hlast p.2)))))
+      | inr (inr (inr (inr p))) ↦
+          pick_best_gt0 (match_secret prev buf2 pos) (match_card prev buf2 pos) (match_email prev buf2 pos) (match_ssn prev buf2 pos) (match_ipv4 prev buf2 pos)
+            (inr (inr (inr (inr (match_ipv4_prefix_mono prev mid extra pos hlen hlast p.2)))))
+    ]

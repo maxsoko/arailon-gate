@@ -1,0 +1,607 @@
+from Prim.Native.Nat use min, suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.detectors.specs.Lemmas.Bounds use
+    email_local_bound, parse_octet_props, secret_seg_bound, secret_tail_props, split_bool
+from Rattle.detectors.specs.Card use card_scan_go, luhn_go, luhn_valid, match_card
+from Rattle.detectors.specs.Chars use
+    MAX_TOKEN_LEN, OVERLAP_WINDOW, is_alnum, is_alpha, is_digit, is_email_domain, is_email_local,
+    is_secret_char, is_upper_or_digit, left_ok, right_ok
+from Rattle.detectors.specs.Detect use detect_at, pick_best
+from Rattle.detectors.specs.Email use email_domain_go, email_local_go, match_email
+from Rattle.detectors.specs.Ipv4 use match_ipv4, parse_octet
+from Rattle.detectors.specs.Secret use
+    akia_body_go, distinct4, distinct4_go, match_akia, match_ghp, match_jwt, match_secret,
+    match_sk, secret_seg_go, secret_tail_go
+from Rattle.detectors.specs.Ssn use match_ssn
+from native.Bool use eqb, leb, ltb
+from native.List use
+    drop, drop_left, get_or, get_or-append, get_or-drop, length, length-append, length-drop
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, ◌++◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+abbrev pub WindowEq : (buf1 : List ℕ) (p1 : ℕ) (buf2 : List ℕ) (p2 : ℕ) → Type 0
+WindowEq buf1 p1 buf2 p2 =
+    ((k : ℕ) → k ≤ MAX_TOKEN_LEN → get_or buf1 (p1 + k) 0 ≡ get_or buf2 (p2 + k) 0)
+    × ((k : ℕ) → k ≤ MAX_TOKEN_LEN → ltb (p1 + k) (length buf1) ≡ ltb (p2 + k) (length buf2))
+    × ((k : ℕ) → k ≤ MAX_TOKEN_LEN → leb (p1 + k) (length buf1) ≡ leb (p2 + k) (length buf2))
+
+pub window_min_diff : {buf1 buf2 : List ℕ} {p1 p2 : ℕ} →
+    WindowEq buf1 p1 buf2 p2 →
+    (m : ℕ) → m ≤ MAX_TOKEN_LEN →
+    min (length buf1) (p1 + m) - p1 ≡ min (length buf2) (p2 + m) - p2
+window_min_diff {buf1} {buf2} {p1} {p2} w m hm =
+    let m1 = min (length buf1) (p1 + m) - p1 in
+    let m2 = min (length buf2) (p2 + m) - p2 in
+    let tri : (m1 < m2) ⊎ (m2 < m1) ⊎ (m1 ≡ m2) = omega in
+    elim tri [
+      | inl h1 ↦
+          let e = w.1 m1 (omega only (h1, hm)) in
+          absurd (grind only (h1, e))
+      | inr (inl h2) ↦
+          let e = w.1 m2 (omega only (h2, hm)) in
+          absurd (grind only (h2, e))
+      | inr (inr eq) ↦ eq
+    ]
+
+abbrev RelEnd : (p1 p2 e1 e2 : ℕ) → Type 0
+RelEnd p1 p2 e1 e2 =
+    ((e1 ≡ 0) × (e2 ≡ 0))
+    ⊎ ((p1 < e1) × (p2 < e2) × (e1 - p1 ≡ e2 - p2))
+
+-- ---- 1. SSN ----
+
+pub match_ssn_window : {buf1 buf2 : List ℕ} {p1 p2 : ℕ} (prev : ℕ) →
+    WindowEq buf1 p1 buf2 p2 →
+    match_ssn prev buf1 p1 ≡ match_ssn prev buf2 p2
+match_ssn_window {buf1} {buf2} {p1} {p2} prev w =
+    let e0 = w.0 0 omega in
+    let e1 = w.0 1 omega in
+    let e2 = w.0 2 omega in
+    let e3 = w.0 3 omega in
+    let e4 = w.0 4 omega in
+    let e5 = w.0 5 omega in
+    let e6 = w.0 6 omega in
+    let e7 = w.0 7 omega in
+    let e8 = w.0 8 omega in
+    let e9 = w.0 9 omega in
+    let e10 = w.0 10 omega in
+    let e11 = w.0 11 omega in
+    let l11 = w.2 11 omega in
+    grind only (e0, e1, e2, e3, e4, e5, e6, e7, e8, e9, e10, e11, l11)
+
+-- ---- 2. IPv4 ----
+
+pub parse_octet_window : {buf1 buf2 : List ℕ} {p1 p2 : ℕ} →
+    WindowEq buf1 p1 buf2 p2 →
+    (off : ℕ) → off + 2 ≤ MAX_TOKEN_LEN →
+    parse_octet buf1 (p1 + off) ≡ parse_octet buf2 (p2 + off)
+parse_octet_window w off hoff =
+    let g0 = w.0 off (omega only hoff) in
+    let g1 = w.0 (off + 1) (omega only hoff) in
+    let g2 = w.0 (off + 2) (omega only hoff) in
+    let l0 = w.1 off (omega only hoff) in
+    let l1 = w.1 (off + 1) (omega only hoff) in
+    let l2 = w.1 (off + 2) (omega only hoff) in
+    grind only (g0, g1, g2, l0, l1, l2)
+
+pub match_ipv4_window : {buf1 buf2 : List ℕ} {p1 p2 : ℕ} (prev : ℕ) →
+    WindowEq buf1 p1 buf2 p2 →
+    match_ipv4 prev buf1 p1 ≡ match_ipv4 prev buf2 p2
+match_ipv4_window {buf1} {buf2} {p1} {p2} prev w =
+    let l1 = parse_octet buf1 p1 in
+    let b1 = (parse_octet_props buf1 p1).0 in
+    let eq1 : parse_octet buf1 p1 ≡ parse_octet buf2 p2 =
+      grind only (parse_octet_window w 0 omega)
+    in
+    let d1g = w.0 l1 (omega only b1) in
+    let d1l = w.1 l1 (omega only b1) in
+    let o2 = l1 + 1 in
+    let l2 = parse_octet buf1 (p1 + o2) in
+    let b2 = (parse_octet_props buf1 (p1 + o2)).0 in
+    let eq2 = parse_octet_window w o2 (omega only b1) in
+    let d2g = w.0 (o2 + l2) (omega only (b1, b2)) in
+    let d2l = w.1 (o2 + l2) (omega only (b1, b2)) in
+    let o3 = o2 + l2 + 1 in
+    let l3 = parse_octet buf1 (p1 + o3) in
+    let b3 = (parse_octet_props buf1 (p1 + o3)).0 in
+    let eq3 = parse_octet_window w o3 (omega only (b1, b2)) in
+    let d3g = w.0 (o3 + l3) (omega only (b1, b2, b3)) in
+    let d3l = w.1 (o3 + l3) (omega only (b1, b2, b3)) in
+    let o4 = o3 + l3 + 1 in
+    let l4 = parse_octet buf1 (p1 + o4) in
+    let b4 = (parse_octet_props buf1 (p1 + o4)).0 in
+    let eq4 = parse_octet_window w o4 (omega only (b1, b2, b3)) in
+    let endg = w.0 (o4 + l4) (omega only (b1, b2, b3, b4)) in
+    grind only (eq1, d1g, d1l, eq2, d2g, d2l, eq3, d3g, d3l, eq4, endg)
+
+-- ---- 3. Card ----
+
+pub luhn_go_window : {buf1 buf2 : List ℕ} {p1 p2 : ℕ} →
+    WindowEq buf1 p1 buf2 p2 →
+    (fuel off sum : ℕ) (dbl : Bool) →
+    fuel ≤ off →
+    off ≤ MAX_TOKEN_LEN →
+    luhn_go fuel buf1 (p1 + off) sum dbl ≡ luhn_go fuel buf2 (p2 + off) sum dbl
+luhn_go_window _ zero _ _ _ _ _ = refl
+luhn_go_window {buf1} {buf2} {p1} {p2} w (suc k) off sum dbl hfo hmax =
+    let g = w.0 (off - 1) (omega only (hfo, hmax)) in
+    let g_eq : get_or buf1 (p1 + off - 1) 0 ≡ get_or buf2 (p2 + off - 1) 0 =
+      grind only (g, hfo)
+    in
+    let d = get_or buf1 (p1 + off - 1) 0 - 48 in
+    let v = cond dbl (cond (leb 5 d) (d * 2 - 9) (d * 2)) d in
+    let ih1 = luhn_go_window w k (off - 1) (sum + v) (not dbl) (omega only hfo) (omega only hmax) in
+    let ih2 = luhn_go_window w k (off - 1) sum dbl (omega only hfo) (omega only hmax) in
+    grind only (g_eq, hfo, ih1, ih2)
+
+pub luhn_valid_window : {buf1 buf2 : List ℕ} {p1 p2 : ℕ} →
+    WindowEq buf1 p1 buf2 p2 →
+    (len : ℕ) → len ≤ MAX_TOKEN_LEN →
+    luhn_valid buf1 p1 (p1 + len) ≡ luhn_valid buf2 p2 (p2 + len)
+luhn_valid_window w len hlen =
+    let e = luhn_go_window w len len 0 false omega hlen in
+    grind only e
+
+pub card_scan_window : {buf1 buf2 : List ℕ} {p1 p2 : ℕ} →
+    WindowEq buf1 p1 buf2 p2 →
+    (fuel off digits : ℕ) (prev_sep : Bool) (best1 best2 : ℕ) →
+    off + fuel ≤ MAX_TOKEN_LEN →
+    RelEnd p1 p2 best1 best2 →
+    RelEnd p1 p2
+      (card_scan_go fuel buf1 p1 (p1 + off) digits prev_sep best1)
+      (card_scan_go fuel buf2 p2 (p2 + off) digits prev_sep best2)
+card_scan_window _ zero _ _ _ _ _ _ rel = rel
+card_scan_window {buf1} {buf2} {p1} {p2} w (suc k) off digits prev_sep best1 best2 hbd rel =
+    let g = w.0 off (omega only hbd) in
+    elim (split_bool (is_digit (get_or buf1 (p1 + off) 0))) [
+      | inr hd ↦
+          let hd2 : is_digit (get_or buf2 (p2 + off) 0) ≡ false = grind only (hd, g) in
+          let c = not prev_sep && (eqb (get_or buf1 (p1 + off) 0) 32 || eqb (get_or buf1 (p1 + off) 0) 45) in
+          elim (split_bool c) [
+            | inr hs ↦
+                let hs2 : (not prev_sep && (eqb (get_or buf2 (p2 + off) 0) 32 || eqb (get_or buf2 (p2 + off) 0) 45)) ≡ false =
+                  grind only (hs, g)
+                in
+                grind only (hd, hd2, hs, hs2, rel)
+            | inl hs ↦
+                let hs2 : (not prev_sep && (eqb (get_or buf2 (p2 + off) 0) 32 || eqb (get_or buf2 (p2 + off) 0) 45)) ≡ true =
+                  grind only (hs, g)
+                in
+                let ih = card_scan_window w k (off + 1) digits true best1 best2 (omega only hbd) rel in
+                grind only (hd, hd2, hs, hs2, ih)
+          ]
+      | inl hd ↦
+          let hd2 : is_digit (get_or buf2 (p2 + off) 0) ≡ true = grind only (hd, g) in
+          let gnext = w.0 (off + 1) (omega only hbd) in
+          let lv = luhn_valid_window w (off + 1) (omega only hbd) in
+          let d2 = digits + 1 in
+          let good1 = leb 13 d2 && right_ok buf1 (p1 + off + 1) && luhn_valid buf1 p1 (p1 + off + 1) in
+          let good2 = leb 13 d2 && right_ok buf2 (p2 + off + 1) && luhn_valid buf2 p2 (p2 + off + 1) in
+          let good_eq : good1 ≡ good2 = grind only (gnext, lv) in
+          let b1n = cond good1 (p1 + off + 1) best1 in
+          let b2n = cond good2 (p2 + off + 1) best2 in
+          let reln : RelEnd p1 p2 b1n b2n =
+            elim (split_bool good1) [
+              | inr hg ↦ grind only (hg, good_eq, rel)
+              | inl hg ↦ inr (grind only hg, grind only (hg, good_eq), grind only (hg, good_eq))
+            ]
+          in
+          elim (split_bool (ltb d2 19)) [
+            | inr hm ↦ grind only (hd, hd2, hm, reln)
+            | inl hm ↦
+                let ih = card_scan_window w k (off + 1) d2 false b1n b2n (omega only hbd) reln in
+                grind only (hd, hd2, hm, ih)
+          ]
+    ]
+
+pub match_card_window : {buf1 buf2 : List ℕ} {p1 p2 : ℕ} (prev : ℕ) →
+    WindowEq buf1 p1 buf2 p2 →
+    match_card prev buf1 p1 ≡ match_card prev buf2 p2
+match_card_window {buf1} {buf2} {p1} {p2} prev w =
+    let g0 = w.0 0 omega in
+    let l0 = w.1 0 omega in
+    let f_eq = window_min_diff w 37 omega in
+    let f = min (length buf1) (p1 + 37) - p1 in
+    let rel = card_scan_window w f 0 0 false 0 0 omega (inl (refl, refl)) in
+    elim rel [
+      | inl zz ↦ grind only (g0, l0, f_eq, zz.0, zz.1)
+      | inr ok ↦ grind only (g0, l0, f_eq, ok.0, ok.1, ok.2)
+    ]
+
+-- ---- 4. Email ----
+
+pub email_local_window : {buf1 buf2 : List ℕ} {p1 p2 : ℕ} →
+    WindowEq buf1 p1 buf2 p2 →
+    (fuel off : ℕ) →
+    off + fuel ≤ MAX_TOKEN_LEN →
+    email_local_go fuel buf1 (p1 + off) - p1 ≡ email_local_go fuel buf2 (p2 + off) - p2
+email_local_window _ zero _ _ = omega
+email_local_window {buf1} {buf2} {p1} {p2} w (suc k) off hbd =
+    let g = w.0 off (omega only hbd) in
+    elim (split_bool (is_email_local (get_or buf1 (p1 + off) 0))) [
+      | inr h ↦ grind only (h, g)
+      | inl h ↦
+          let ih = email_local_window w k (off + 1) (omega only hbd) in
+          grind only (h, g, ih)
+    ]
+
+pub email_domain_window : {buf1 buf2 : List ℕ} {p1 p2 : ℕ} →
+    WindowEq buf1 p1 buf2 p2 →
+    (fuel off labels cur_len : ℕ) (cur_alpha last_alnum : Bool) (best1 best2 : ℕ) →
+    off + fuel ≤ MAX_TOKEN_LEN →
+    RelEnd p1 p2 best1 best2 →
+    RelEnd p1 p2
+      (email_domain_go fuel buf1 (p1 + off) labels cur_len cur_alpha last_alnum best1)
+      (email_domain_go fuel buf2 (p2 + off) labels cur_len cur_alpha last_alnum best2)
+email_domain_window _ zero _ _ _ _ _ _ _ _ rel = rel
+email_domain_window {buf1} {buf2} {p1} {p2} w (suc k) off labels cur_len cur_alpha last_alnum best1 best2 hbd rel =
+    let g = w.0 off (omega only hbd) in
+    elim (split_bool (is_email_domain (get_or buf1 (p1 + off) 0))) [
+      | inr hdm ↦
+          let hdm2 : is_email_domain (get_or buf2 (p2 + off) 0) ≡ false = grind only (hdm, g) in
+          let dot = eqb (get_or buf1 (p1 + off) 0) 46 && ltb 0 cur_len && last_alnum in
+          elim (split_bool dot) [
+            | inr hdt ↦
+                let hdt2 : (eqb (get_or buf2 (p2 + off) 0) 46 && ltb 0 cur_len && last_alnum) ≡ false =
+                  grind only (hdt, g)
+                in
+                grind only (hdm, hdm2, hdt, hdt2, rel)
+            | inl hdt ↦
+                let hdt2 : (eqb (get_or buf2 (p2 + off) 0) 46 && ltb 0 cur_len && last_alnum) ≡ true =
+                  grind only (hdt, g)
+                in
+                let ih = email_domain_window w k (off + 1) (labels + 1) 0 true false best1 best2 (omega only hbd) rel in
+                grind only (hdm, hdm2, hdt, hdt2, ih)
+          ]
+      | inl hdm ↦
+          let hdm2 : is_email_domain (get_or buf2 (p2 + off) 0) ≡ true = grind only (hdm, g) in
+          let bd = eqb cur_len 0 && not (is_alnum (get_or buf1 (p1 + off) 0)) in
+          elim (split_bool bd) [
+            | inl hbd1 ↦
+                let hbd2 : (eqb cur_len 0 && not (is_alnum (get_or buf2 (p2 + off) 0))) ≡ true =
+                  grind only (hbd1, g)
+                in
+                grind only (hdm, hdm2, hbd1, hbd2, rel)
+            | inr hbd1 ↦
+                let hbd2 : (eqb cur_len 0 && not (is_alnum (get_or buf2 (p2 + off) 0))) ≡ false =
+                  grind only (hbd1, g)
+                in
+                let gnext = w.0 (off + 1) (omega only hbd) in
+                let cur_len2 = cur_len + 1 in
+                let cur_alpha2 = cur_alpha && is_alpha (get_or buf1 (p1 + off) 0) in
+                let last_alnum2 = is_alnum (get_or buf1 (p1 + off) 0) in
+                let ve1 = leb 1 labels && leb 2 cur_len2 && cur_alpha2 && right_ok buf1 (p1 + off + 1) && not (eqb (get_or buf1 (p1 + off + 1) 0) 64) in
+                let ve2 = leb 1 labels && leb 2 cur_len2 && (cur_alpha && is_alpha (get_or buf2 (p2 + off) 0)) && right_ok buf2 (p2 + off + 1) && not (eqb (get_or buf2 (p2 + off + 1) 0) 64) in
+                let ve_eq : ve1 ≡ ve2 = grind only (g, gnext) in
+                let b1n = cond ve1 (p1 + off + 1) best1 in
+                let b2n = cond ve2 (p2 + off + 1) best2 in
+                let reln : RelEnd p1 p2 b1n b2n =
+                  elim (split_bool ve1) [
+                    | inr hv ↦ grind only (hv, ve_eq, rel)
+                    | inl hv ↦ inr (grind only hv, grind only (hv, ve_eq), grind only (hv, ve_eq))
+                  ]
+                in
+                let ih = email_domain_window w k (off + 1) labels cur_len2 cur_alpha2 last_alnum2 b1n b2n (omega only hbd) reln in
+                grind only (g, hdm, hdm2, hbd1, hbd2, ih)
+          ]
+    ]
+
+pub match_email_window : {buf1 buf2 : List ℕ} {p1 p2 : ℕ} (prev : ℕ) →
+    WindowEq buf1 p1 buf2 p2 →
+    match_email prev buf1 p1 ≡ match_email prev buf2 p2
+match_email_window {buf1} {buf2} {p1} {p2} prev w =
+    let g0 = w.0 0 omega in
+    let l0 = w.1 0 omega in
+    let lf_eq = window_min_diff w 64 omega in
+    let lf = min (length buf1) (p1 + 64) - p1 in
+    let lb1 = email_local_bound lf buf1 p1 in
+    let lb2 = email_local_bound (min (length buf2) (p2 + 64) - p2) buf2 p2 in
+    let at_rel = email_local_window w lf 0 omega in
+    let at1 = email_local_go lf buf1 p1 in
+    let at2 = email_local_go (min (length buf2) (p2 + 64) - p2) buf2 p2 in
+    let off = at1 - p1 in
+    let at1_eq : at1 ≡ p1 + off = omega only lb1.0 in
+    let at2_eq : at2 ≡ p2 + off = grind only (lf_eq, lb2.0, at_rel) in
+    let off_le : off ≤ 64 = omega only (lb1.0, lb1.1) in
+    let g_at = w.0 off (omega only off_le) in
+    let l_at = w.1 off (omega only off_le) in
+    let g_prev = w.0 (off - 1) (omega only off_le) in
+    let df_eq = window_min_diff w MAX_TOKEN_LEN omega in
+    let df1 = min (length buf1) (p1 + MAX_TOKEN_LEN) - (at1 + 1) in
+    let df2 = min (length buf2) (p2 + MAX_TOKEN_LEN) - (at2 + 1) in
+    let df_same : df1 ≡ df2 = grind only (df_eq, at1_eq, at2_eq) in
+    let rel = email_domain_window w df1 (off + 1) 0 0 true false 0 0 (omega only (lb1.0, lb1.1)) (inl (refl, refl)) in
+    elim rel [
+      | inl zz ↦ grind only (g0, l0, lf_eq, at1_eq, at2_eq, g_at, l_at, g_prev, df_same, zz.0, zz.1)
+      | inr ok ↦ grind only (g0, l0, lf_eq, at1_eq, at2_eq, g_at, l_at, g_prev, df_same, ok.0, ok.1, ok.2)
+    ]
+
+-- ---- 5. Secret ----
+
+pub distinct4_go_window : {buf1 buf2 : List ℕ} {p1 p2 : ℕ} →
+    WindowEq buf1 p1 buf2 p2 →
+    (fuel off seen c0 c1 c2 : ℕ) →
+    off + fuel ≤ MAX_TOKEN_LEN →
+    distinct4_go fuel buf1 (p1 + off) seen c0 c1 c2 ≡ distinct4_go fuel buf2 (p2 + off) seen c0 c1 c2
+distinct4_go_window _ zero _ _ _ _ _ _ = refl
+distinct4_go_window {buf1} {buf2} {p1} {p2} w (suc k) off seen c0 c1 c2 hbd =
+    let g = w.0 off (omega only hbd) in
+    let b = get_or buf1 (p1 + off) 0 in
+    let ih0 = distinct4_go_window w k (off + 1) 1 b c1 c2 (omega only hbd) in
+    let ih1a = distinct4_go_window w k (off + 1) 1 c0 c1 c2 (omega only hbd) in
+    let ih1b = distinct4_go_window w k (off + 1) 2 c0 b c2 (omega only hbd) in
+    let ih2a = distinct4_go_window w k (off + 1) 2 c0 c1 c2 (omega only hbd) in
+    let ih2b = distinct4_go_window w k (off + 1) 3 c0 c1 b (omega only hbd) in
+    let ih3 = distinct4_go_window w k (off + 1) 3 c0 c1 c2 (omega only hbd) in
+    grind only (g, ih0, ih1a, ih1b, ih2a, ih2b, ih3)
+
+pub secret_tail_window : {buf1 buf2 : List ℕ} {p1 p2 : ℕ} →
+    WindowEq buf1 p1 buf2 p2 →
+    (fuel off last1 last2 : ℕ) →
+    off + fuel ≤ MAX_TOKEN_LEN →
+    RelEnd p1 p2 last1 last2 →
+    RelEnd p1 p2
+      (secret_tail_go fuel buf1 (p1 + off) last1)
+      (secret_tail_go fuel buf2 (p2 + off) last2)
+secret_tail_window _ zero _ _ _ _ rel = rel
+secret_tail_window {buf1} {buf2} {p1} {p2} w (suc k) off last1 last2 hbd rel =
+    let g = w.0 off (omega only hbd) in
+    elim (split_bool (is_secret_char (get_or buf1 (p1 + off) 0))) [
+      | inr hsc ↦ grind only (hsc, g, rel)
+      | inl hsc ↦
+          let gnext = w.0 (off + 1) (omega only hbd) in
+          let good1 = is_alnum (get_or buf1 (p1 + off) 0) && right_ok buf1 (p1 + off + 1) in
+          let good2 = is_alnum (get_or buf2 (p2 + off) 0) && right_ok buf2 (p2 + off + 1) in
+          let good_eq : good1 ≡ good2 = grind only (g, gnext) in
+          let l1n = cond good1 (p1 + off + 1) last1 in
+          let l2n = cond good2 (p2 + off + 1) last2 in
+          let reln : RelEnd p1 p2 l1n l2n =
+            elim (split_bool good1) [
+              | inr hg ↦ grind only (hg, good_eq, rel)
+              | inl hg ↦ inr (grind only hg, grind only (hg, good_eq), grind only (hg, good_eq))
+            ]
+          in
+          let ih = secret_tail_window w k (off + 1) l1n l2n (omega only hbd) reln in
+          grind only (hsc, g, ih)
+    ]
+
+pub secret_seg_window : {buf1 buf2 : List ℕ} {p1 p2 : ℕ} →
+    WindowEq buf1 p1 buf2 p2 →
+    (fuel off : ℕ) →
+    off + fuel ≤ MAX_TOKEN_LEN →
+    secret_seg_go fuel buf1 (p1 + off) - p1 ≡ secret_seg_go fuel buf2 (p2 + off) - p2
+secret_seg_window _ zero _ _ = omega
+secret_seg_window {buf1} {buf2} {p1} {p2} w (suc k) off hbd =
+    let g = w.0 off (omega only hbd) in
+    elim (split_bool (is_secret_char (get_or buf1 (p1 + off) 0))) [
+      | inr h ↦ grind only (h, g)
+      | inl h ↦
+          let ih = secret_seg_window w k (off + 1) (omega only hbd) in
+          grind only (h, g, ih)
+    ]
+
+pub akia_body_window : {buf1 buf2 : List ℕ} {p1 p2 : ℕ} →
+    WindowEq buf1 p1 buf2 p2 →
+    (fuel off : ℕ) →
+    off + fuel ≤ MAX_TOKEN_LEN →
+    akia_body_go fuel buf1 (p1 + off) ≡ akia_body_go fuel buf2 (p2 + off)
+akia_body_window _ zero _ _ = refl
+akia_body_window {buf1} {buf2} {p1} {p2} w (suc k) off hbd =
+    let g = w.0 off (omega only hbd) in
+    let ih = akia_body_window w k (off + 1) (omega only hbd) in
+    grind only (g, ih)
+
+pub match_sk_window : {buf1 buf2 : List ℕ} {p1 p2 : ℕ} (prev : ℕ) →
+    WindowEq buf1 p1 buf2 p2 →
+    match_sk prev buf1 p1 ≡ match_sk prev buf2 p2
+match_sk_window {buf1} {buf2} {p1} {p2} prev w =
+    let l3 = w.2 3 omega in
+    let g0 = w.0 0 omega in
+    let g1 = w.0 1 omega in
+    let g2 = w.0 2 omega in
+    let f_eq = window_min_diff w MAX_TOKEN_LEN omega in
+    elim (split_bool (leb (p1 + 3) (length buf1))) [
+      | inr hle ↦ grind only (hle, l3)
+      | inl hle ↦
+          let lim1 = min (length buf1) (p1 + MAX_TOKEN_LEN) in
+          let lim2 = min (length buf2) (p2 + MAX_TOKEN_LEN) in
+          let f1 = lim1 - (p1 + 3) in
+          let f2 = lim2 - (p2 + 3) in
+          let f_same : f1 ≡ f2 = grind only (hle, l3, f_eq) in
+          let rel = secret_tail_window w f1 3 0 0 omega (inl (refl, refl)) in
+          let tp1 = secret_tail_props f1 buf1 p1 (p1 + 3) 0 lim1 omega (grind only hle) (inl refl) in
+          elim rel [
+            | inl zz ↦ grind only (l3, g0, g1, g2, f_same, zz.0, zz.1)
+            | inr ok ↦
+                elim tp1 [
+                  | inl z ↦ absurd (omega only (ok.0, z))
+                  | inr bnd ↦
+                      let d = secret_tail_go f1 buf1 (p1 + 3) 0 - p1 in
+                      let d_le : d ≤ MAX_TOKEN_LEN = omega only (ok.0, bnd.1) in
+                      let ge = w.0 d d_le in
+                      let d4 = distinct4_go_window w (d - 3) 3 0 0 0 0 (omega only d_le) in
+                      grind only (l3, g0, g1, g2, f_same, ok.0, ok.1, ok.2, ge, d4)
+                ]
+          ]
+    ]
+
+pub match_ghp_window : {buf1 buf2 : List ℕ} {p1 p2 : ℕ} (prev : ℕ) →
+    WindowEq buf1 p1 buf2 p2 →
+    match_ghp prev buf1 p1 ≡ match_ghp prev buf2 p2
+match_ghp_window {buf1} {buf2} {p1} {p2} prev w =
+    let l4 = w.2 4 omega in
+    let g0 = w.0 0 omega in
+    let g1 = w.0 1 omega in
+    let g2 = w.0 2 omega in
+    let g3 = w.0 3 omega in
+    let f_eq = window_min_diff w MAX_TOKEN_LEN omega in
+    elim (split_bool (leb (p1 + 4) (length buf1))) [
+      | inr hle ↦ grind only (hle, l4)
+      | inl hle ↦
+          let lim1 = min (length buf1) (p1 + MAX_TOKEN_LEN) in
+          let lim2 = min (length buf2) (p2 + MAX_TOKEN_LEN) in
+          let f1 = lim1 - (p1 + 4) in
+          let f2 = lim2 - (p2 + 4) in
+          let f_same : f1 ≡ f2 = grind only (hle, l4, f_eq) in
+          let rel = secret_tail_window w f1 4 0 0 omega (inl (refl, refl)) in
+          let tp1 = secret_tail_props f1 buf1 p1 (p1 + 4) 0 lim1 omega (grind only hle) (inl refl) in
+          elim rel [
+            | inl zz ↦ grind only (l4, g0, g1, g2, g3, f_same, zz.0, zz.1)
+            | inr ok ↦
+                elim tp1 [
+                  | inl z ↦ absurd (omega only (ok.0, z))
+                  | inr bnd ↦
+                      let d = secret_tail_go f1 buf1 (p1 + 4) 0 - p1 in
+                      let d_le : d ≤ MAX_TOKEN_LEN = omega only (ok.0, bnd.1) in
+                      let ge = w.0 d d_le in
+                      let d4 = distinct4_go_window w (d - 4) 4 0 0 0 0 (omega only d_le) in
+                      grind only (l4, g0, g1, g2, g3, f_same, ok.0, ok.1, ok.2, ge, d4)
+                ]
+          ]
+    ]
+
+pub match_akia_window : {buf1 buf2 : List ℕ} {p1 p2 : ℕ} (prev : ℕ) →
+    WindowEq buf1 p1 buf2 p2 →
+    match_akia prev buf1 p1 ≡ match_akia prev buf2 p2
+match_akia_window prev w =
+    let l20 = w.2 20 omega in
+    let g0 = w.0 0 omega in
+    let g1 = w.0 1 omega in
+    let g2 = w.0 2 omega in
+    let g3 = w.0 3 omega in
+    let g20 = w.0 20 omega in
+    let ab = akia_body_window w 16 4 omega in
+    grind only (l20, g0, g1, g2, g3, g20, ab)
+
+pub match_jwt_window : {buf1 buf2 : List ℕ} {p1 p2 : ℕ} (prev : ℕ) →
+    WindowEq buf1 p1 buf2 p2 →
+    match_jwt prev buf1 p1 ≡ match_jwt prev buf2 p2
+match_jwt_window {buf1} {buf2} {p1} {p2} prev w =
+    let l17 = w.2 17 omega in
+    let g0 = w.0 0 omega in
+    let g1 = w.0 1 omega in
+    let g2 = w.0 2 omega in
+    let f_eq = window_min_diff w MAX_TOKEN_LEN omega in
+    elim (split_bool (leb (p1 + 17) (length buf1))) [
+      | inr hle ↦ grind only (hle, l17)
+      | inl hle ↦
+          let lim1 = min (length buf1) (p1 + MAX_TOKEN_LEN) in
+          let lim2 = min (length buf2) (p2 + MAX_TOKEN_LEN) in
+          let f1a = lim1 - (p1 + 3) in
+          let f2a = lim2 - (p2 + 3) in
+          let fa_same : f1a ≡ f2a = grind only (hle, l17, f_eq) in
+          let sb1 = secret_seg_bound f1a buf1 (p1 + 3) in
+          let sb2 = secret_seg_bound f2a buf2 (p2 + 3) in
+          let s1_rel = secret_seg_window w f1a 3 omega in
+          let q1_1 = secret_seg_go f1a buf1 (p1 + 3) in
+          let q1_2 = secret_seg_go f2a buf2 (p2 + 3) in
+          let o1 = q1_1 - p1 in
+          let q1_1_eq : q1_1 ≡ p1 + o1 = omega only sb1.0 in
+          let q1_2_eq : q1_2 ≡ p2 + o1 = grind only (fa_same, sb2.0, s1_rel) in
+          let o1_le : o1 ≤ MAX_TOKEN_LEN = omega only (sb1.0, sb1.1) in
+          let g_q1 = w.0 o1 o1_le in
+          let l_q1 : ltb q1_1 lim1 ≡ ltb q1_2 lim2 = grind only (hle, l17, f_eq, q1_1_eq, q1_2_eq) in
+          elim (split_bool (ltb q1_1 lim1)) [
+            | inr hq1 ↦ grind only (l17, g0, g1, g2, fa_same, q1_1_eq, q1_2_eq, g_q1, l_q1, hq1)
+            | inl hq1 ↦
+                let f1b = lim1 - (q1_1 + 1) in
+                let f2b = lim2 - (q1_2 + 1) in
+                let fb_same : f1b ≡ f2b = grind only (hle, l17, f_eq, q1_1_eq, q1_2_eq) in
+                let sb3 = secret_seg_bound f1b buf1 (q1_1 + 1) in
+                let sb4 = secret_seg_bound f2b buf2 (q1_2 + 1) in
+                let s2_rel = secret_seg_window w f1b (o1 + 1) (grind only (q1_1_eq, hq1)) in
+                let q2_1 = secret_seg_go f1b buf1 (q1_1 + 1) in
+                let q2_2 = secret_seg_go f2b buf2 (q1_2 + 1) in
+                let o2 = q2_1 - p1 in
+                let q2_1_eq : q2_1 ≡ p1 + o2 = omega only (sb1.0, sb3.0) in
+                let q2_2_eq : q2_2 ≡ p2 + o2 = grind only (fb_same, q1_1_eq, q1_2_eq, sb2.0, sb4.0, s2_rel) in
+                let o2_le : o2 ≤ MAX_TOKEN_LEN = grind only (sb1.0, sb3.0, sb3.1, hq1) in
+                let g_q2 = w.0 o2 o2_le in
+                let l_q2 : ltb q2_1 lim1 ≡ ltb q2_2 lim2 = grind only (hle, l17, f_eq, q2_1_eq, q2_2_eq) in
+                elim (split_bool (ltb q2_1 lim1)) [
+                  | inr hq2 ↦ grind only (l17, g0, g1, g2, fa_same, fb_same, q1_1_eq, q1_2_eq, g_q1, l_q1, q2_1_eq, q2_2_eq, g_q2, l_q2, hq2)
+                  | inl hq2 ↦
+                      let f1c = lim1 - (q2_1 + 1) in
+                      let f2c = lim2 - (q2_2 + 1) in
+                      let fc_same : f1c ≡ f2c = grind only (hle, l17, f_eq, q2_1_eq, q2_2_eq) in
+                      let rel = secret_tail_window w f1c (o2 + 1) 0 0 (grind only (q2_1_eq, hq2)) (inl (refl, refl)) in
+                      let tp1 = secret_tail_props f1c buf1 p1 (q2_1 + 1) 0 lim1 (omega only (sb1.0, sb3.0)) (grind only hq2) (inl refl) in
+                      elim rel [
+                        | inl zz ↦
+                            grind only (l17, g0, g1, g2, fa_same, fb_same, fc_same, q1_1_eq, q1_2_eq, g_q1, l_q1, q2_1_eq, q2_2_eq, g_q2, l_q2, zz.0, zz.1)
+                        | inr ok ↦
+                            elim tp1 [
+                              | inl z ↦ absurd (grind only (ok.0, z, q2_1_eq))
+                              | inr bnd ↦
+                                  let d = secret_tail_go f1c buf1 (q2_1 + 1) 0 - p1 in
+                                  let d_le : d ≤ MAX_TOKEN_LEN = grind only (ok.0, bnd.1, q2_1_eq) in
+                                  let ge = w.0 d d_le in
+                                  grind only (l17, g0, g1, g2, fa_same, fb_same, fc_same, q1_1_eq, q1_2_eq, g_q1, l_q1, q2_1_eq, q2_2_eq, g_q2, l_q2, ok.0, ok.1, ok.2, ge)
+                            ]
+                      ]
+                ]
+          ]
+    ]
+
+pub match_secret_window : {buf1 buf2 : List ℕ} {p1 p2 : ℕ} (prev : ℕ) →
+    WindowEq buf1 p1 buf2 p2 →
+    match_secret prev buf1 p1 ≡ match_secret prev buf2 p2
+match_secret_window prev w =
+    let e1 = match_sk_window prev w in
+    let e2 = match_ghp_window prev w in
+    let e3 = match_akia_window prev w in
+    let e4 = match_jwt_window prev w in
+    grind only (e1, e2, e3, e4)
+
+-- ---- 6. Combined Window Equivalence & Corollaries ----
+
+pub detect_window_eq : {buf1 buf2 : List ℕ} {p1 p2 : ℕ} (prev : ℕ) →
+    WindowEq buf1 p1 buf2 p2 →
+    detect_at prev buf1 p1 ≡ detect_at prev buf2 p2
+detect_window_eq prev w =
+    let e1 = match_secret_window prev w in
+    let e2 = match_card_window prev w in
+    let e3 = match_email_window prev w in
+    let e4 = match_ssn_window prev w in
+    let e5 = match_ipv4_window prev w in
+    grind only (e1, e2, e3, e4, e5)
+
+pub detect_shift : (prev : ℕ) (buf : List ℕ) (s pos : ℕ) →
+    s ≤ length buf →
+    detect_at prev (drop s buf) pos ≡ detect_at prev buf (s + pos)
+detect_shift prev buf s pos hs =
+    let w : WindowEq (drop s buf) pos buf (s + pos) =
+      (λ k _.
+         get_or-drop s buf (pos + k) 0 ∙ ap (λ idx. get_or buf idx 0) omega,
+       λ k _.
+         let ld = length-drop s buf in
+         grind only (hs, ld),
+       λ k _.
+         let ld = length-drop s buf in
+         grind only (hs, ld))
+    in
+    detect_window_eq prev w
+
+pub detect_prepend : (prev : ℕ) (pre suf : List ℕ) (pos : ℕ) →
+    detect_at prev (pre ++ suf) (length pre + pos) ≡ detect_at prev suf pos
+detect_prepend prev pre suf pos =
+    let hle : length pre ≤ length (pre ++ suf) = grind only (length-append pre suf) in
+    let sh = detect_shift prev (pre ++ suf) (length pre) pos hle in
+    let dl = drop_left pre suf in
+    grind only (sh, dl)
+
+pub detect_local_prefix : (prev : ℕ) (a b : List ℕ) (pos : ℕ) →
+    pos + OVERLAP_WINDOW ≤ length a →
+    detect_at prev (a ++ b) pos ≡ detect_at prev a pos
+detect_local_prefix prev a b pos hloc =
+    let w : WindowEq (a ++ b) pos a pos =
+      (λ k hk. get_or-append a b 0 (pos + k) (omega only (hloc, hk)),
+       λ k hk.
+         let la = length-append a b in
+         grind only (hloc, hk, la),
+       λ k hk.
+         let la = length-append a b in
+         grind only (hloc, hk, la))
+    in
+    detect_window_eq prev w

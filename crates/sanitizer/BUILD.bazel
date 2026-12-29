@@ -1,0 +1,11 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+rattle_library(
+    name = "sanitizer",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//crates/detectors",
+        "//crates/simd_scan",
+        "@rattle//library/std",
+    ],
+)

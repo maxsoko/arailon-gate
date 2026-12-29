@@ -1,0 +1,66 @@
+use crate::chars::{bounded_end, is_digit, left_ok, right_ok};
+
+#[inline]
+#[total]
+pub fn luhn_double(d: u8) -> u8
+    requires { d ≤ 9 }
+    ensures { result ≡ specs.luhn_double d }
+{
+    if d >= 5 { d * 2 - 9 } else { d * 2 }
+}
+
+#[total]
+pub fn luhn_valid(buf: &[u8], start: usize, end: usize) -> bool
+    requires { start ≤ end × end ≤ length buf.now × end - start ≤ 37 }
+    ensures { result ≡ specs.luhn_valid buf.now start end }
+{
+    let mut idx = end;
+    let mut sum: usize = 0;
+    let mut dbl = false;
+    'luhn: while idx > start {
+        let b = buf[idx - 1];
+        if is_digit(b) {
+            let d = b - 48;
+            let v = if dbl { luhn_double(d) } else { d };
+            sum += v as usize;
+            dbl = !dbl;
+        }
+        idx -= 1;
+    }
+    sum % 10 == 0
+}
+
+#[total]
+pub fn match_card(prev: u8, buf: &[u8], pos: usize) -> usize
+    requires { pos ≤ length buf.now }
+    ensures { result ≡ specs.match_card prev buf.now pos }
+{
+    if !left_ok(prev) || pos >= buf.len() || !is_digit(buf[pos]) {
+        return 0;
+    }
+    let limit = bounded_end(buf.len(), pos, 37);
+    let mut i = pos;
+    let mut digits: usize = 0;
+    let mut prev_sep = false;
+    let mut best: usize = 0;
+    'scan: while i < limit {
+        let b = buf[i];
+        if is_digit(b) {
+            digits += 1;
+            i += 1;
+            prev_sep = false;
+            if digits >= 13 && right_ok(buf, i) && luhn_valid(buf, pos, i) {
+                best = i;
+            }
+            if digits >= 19 {
+                break;
+            }
+        } else if !prev_sep && (b == 32 || b == 45) {
+            prev_sep = true;
+            i += 1;
+        } else {
+            break;
+        }
+    }
+    if best > pos { best - pos } else { 0 }
+}

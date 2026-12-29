@@ -1,0 +1,28 @@
+use crate::chars::{is_digit, left_ok, right_ok};
+
+#[total]
+pub fn match_ssn(prev: u8, buf: &[u8], pos: usize) -> usize
+    requires { pos ≤ length buf.now }
+    ensures { result ≡ specs.match_ssn prev buf.now pos }
+{
+    if !left_ok(prev) || buf.len() - pos < 11 {
+        return 0;
+    }
+    if is_digit(buf[pos])
+        && is_digit(buf[pos + 1])
+        && is_digit(buf[pos + 2])
+        && buf[pos + 3] == 45
+        && is_digit(buf[pos + 4])
+        && is_digit(buf[pos + 5])
+        && buf[pos + 6] == 45
+        && is_digit(buf[pos + 7])
+        && is_digit(buf[pos + 8])
+        && is_digit(buf[pos + 9])
+        && is_digit(buf[pos + 10])
+        && right_ok(buf, pos + 11)
+    {
+        11
+    } else {
+        0
+    }
+}

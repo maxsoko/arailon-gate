@@ -1,0 +1,64 @@
+use crate::span::{Counts, sanitize_prefix_scalar, sanitize_prefix_simd, sanitize_span};
+use detectors::OVERLAP_WINDOW;
+
+#[derive(Drop)]
+pub struct ChunkSanitizer {
+    pub prev: u8,
+    pub pending: Vec<u8>,
+    pub counts: Counts,
+    pub use_simd: bool,
+}
+
+impl ChunkSanitizer {
+    #[total]
+    pub fn new(use_simd: bool) -> ChunkSanitizer
+        ensures { (result.prev ≡ 0) × (result.pending ≡ []) }
+    {
+        ChunkSanitizer {
+            prev: 0,
+            pending: Vec::new(),
+            counts: Counts::zero(),
+            use_simd,
+        }
+    }
+
+    #[total]
+    pub fn push(&mut self, chunk: &[u8], out: &mut Vec<u8>)
+        ensures {
+            let st = specs.stream_step self.old.prev self.old.pending chunk.now in
+            (out.new ≡ out.old ++ st.0)
+            × (self.new.prev ≡ st.1)
+            × (self.new.pending ≡ st.2)
+        }
+    {
+        self.pending.extend_from_copies(chunk);
+        if self.pending.len() > OVERLAP_WINDOW {
+            let stop_at = self.pending.len() - OVERLAP_WINDOW;
+            let (end_pos, end_prev, c) = if self.use_simd {
+                sanitize_prefix_simd(self.prev, &self.pending, stop_at, out)
+            } else {
+                sanitize_prefix_scalar(self.prev, &self.pending, stop_at, out)
+            };
+            self.counts.add_sat(c);
+            self.prev = end_prev;
+            let tail_len = self.pending.len() - end_pos;
+            core::slice::copy_run(self.pending.as_mut_slice(), end_pos, 0, tail_len);
+            self.pending.truncate(tail_len);
+        }
+    }
+
+    #[total]
+    pub fn finish(&mut self, out: &mut Vec<u8>)
+        ensures {
+            let r = specs.sanitize_span self.old.prev self.old.pending in
+            (out.new ≡ out.old ++ r.0)
+            × (self.new.prev ≡ 0)
+            × (self.new.pending ≡ [])
+        }
+    {
+        let c = sanitize_span(self.prev, &self.pending, out, self.use_simd);
+        self.counts.add_sat(c);
+        self.pending.clear();
+        self.prev = 0;
+    }
+}

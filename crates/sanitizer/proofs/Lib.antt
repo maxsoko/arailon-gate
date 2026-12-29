@@ -1,0 +1,593 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Auto use with_elements
+from Rattle.detectors.specs.Chars use
+    KIND_CARD, KIND_EMAIL, KIND_IP, KIND_NONE, KIND_SECRET, KIND_SSN, TRIGGER_LOOKAHEAD,
+    is_trigger_byte, tag_of
+from Rattle.detectors.specs.Detect use detect_at
+from Rattle.detectors.specs.Lemmas.Bounds use detect_zero_of_no_trigger, split_bool
+from Rattle.sanitizer.crate.needs use
+    chunk-impl-ChunkSanitizer-push-returns-goal,
+    jsonl-copy_clean_json_span-returns-clause-no_leakage-goal,
+    jsonl-copy_clean_json_span-returns-clause-val-goal,
+    jsonl-impl-JsonlStreamGate-finish-returns-goal,
+    jsonl-parse_json_string-copy_clean_json_span-requires-goal,
+    span-sanitize_prefix_scalar-scan-preserved-goal,
+    span-sanitize_prefix_simd-scan-preserved-goal,
+    span-sanitize_span-returns-clause-no_leakage-goal,
+    utf8-is_valid_utf8_scalar-utf8-preserved-goal,
+    utf8-is_valid_utf8_simd-returns-then-i-len-goal,
+    utf8-is_valid_utf8_simd-returns-then-step-eq0-goal,
+    utf8-is_valid_utf8_simd-utf8s-preserved-goal
+from Rattle.sanitizer.specs.Span use CountsSpec, bump_kind, sanitize_go, sanitize_prefix, sanitize_span
+from Rattle.sanitizer.specs.Lemmas.Theorems use clean_json_span_identity, sanitize_span_non_leakage
+from Rattle.sanitizer.specs.Utf8 use is_valid_utf8, utf8_step, utf8_valid_go
+from Rattle.simd_scan.specs use is_non_ascii
+from native.Bool use ltb
+from native.List use
+    drop, drop-eq-get_or-cons, drop-take, get_elem?-eq-get_or, get_or, get_or-drop, get_or-take,
+    length, length-drop, length-take_of_le, take, take-length, take-suc
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+pub ruleset default_tactic = (with_elements, append-nil, append_assoc)
+
+-- ---- UTF-8 fuel & ASCII-skip lemmas ----
+
+utf8_fuel_irrel : (f1 f2 : ℕ) (buf : List ℕ) (i : ℕ) →
+    length buf - i ≤ f1 →
+    length buf - i ≤ f2 →
+    utf8_valid_go f1 buf i ≡ utf8_valid_go f2 buf i
+utf8_fuel_irrel zero zero _ _ _ _ = refl
+utf8_fuel_irrel zero (suc k2) buf i h1 _ =
+    let ge : length buf ≤ i = omega only h1 in
+    grind only ge
+utf8_fuel_irrel (suc k1) zero buf i _ h2 =
+    let ge : length buf ≤ i = omega only h2 in
+    grind only ge
+utf8_fuel_irrel (suc k1) (suc k2) buf i h1 h2 =
+    elim (split_bool (ltb i (length buf))) [
+      | inr hge ↦ grind only hge
+      | inl hlt ↦
+          let st = utf8_step buf i in
+          elim (split_bool (ltb 0 st)) [
+            | inr hz ↦ grind only (hlt, hz)
+            | inl hpos ↦
+                let ih = utf8_fuel_irrel k1 k2 buf (i + st) (grind only (h1, hlt, hpos)) (grind only (h2, hlt, hpos)) in
+                grind only (hlt, hpos, ih)
+          ]
+    ]
+
+utf8_unfold : (n : ℕ) (buf : List ℕ) (i : ℕ) →
+    0 < n →
+    utf8_valid_go n buf i ≡ utf8_valid_go (suc (n - 1)) buf i
+utf8_unfold n buf i h =
+    let e : n ≡ suc (n - 1) = omega only h in
+    ap (λ m. utf8_valid_go m buf i) e
+
+utf8_skip_ascii : (n : ℕ) (buf : List ℕ) (i : ℕ) →
+    i + n ≤ length buf →
+    ((k : ℕ) → i ≤ k → k < i + n → is_non_ascii (get_or buf k 0) ≡ false) →
+    utf8_valid_go (length buf - i) buf i ≡ utf8_valid_go (length buf - (i + n)) buf (i + n)
+utf8_skip_ascii zero buf i _ _ =
+    let e : i + 0 ≡ i = omega in
+    ap (λ x. utf8_valid_go (length buf - x) buf x) (sym e)
+utf8_skip_ascii (suc k) buf i bd ascii =
+    let hi_lt : i < length buf = omega only bd in
+    let step1 : utf8_valid_go (length buf - i) buf i ≡ utf8_valid_go (suc (length buf - i - 1)) buf i =
+      utf8_unfold (length buf - i) buf i (omega only hi_lt)
+    in
+    let bi_ok : get_or buf i 0 < 128 = grind only (ascii i omega omega) in
+    let st_eq : utf8_step buf i ≡ 1 = grind only (hi_lt, bi_ok) in
+    let step2 : utf8_valid_go (suc (length buf - i - 1)) buf i ≡ utf8_valid_go (length buf - (i + 1)) buf (i + 1) =
+      let eq_rem : length buf - i - 1 ≡ length buf - (i + 1) = omega only hi_lt in
+      grind only (hi_lt, st_eq, eq_rem)
+    in
+    let ih = utf8_skip_ascii k buf (i + 1) (omega only bd) (λ j ge lt. ascii j (omega only ge) (omega only lt)) in
+    let eq_end : (i + 1) + k ≡ i + suc k = omega in
+    step1 ∙ step2 ∙ ih ∙ ap (λ x. utf8_valid_go (length buf - x) buf x) eq_end
+
+pub utf8-is_valid_utf8_scalar-utf8-preserved {𝓁} : utf8-is_valid_utf8_scalar-utf8-preserved-goal {𝓁}
+utf8-is_valid_utf8_scalar-utf8-preserved known =
+    let buf = known.args.buf.now in
+    let i = known.utf8.i in
+    let st = known.utf8_step-step.result in
+    let ilt : i < length buf = omega only (known.utf8-test.is, known.len.ensures.value) in
+    let st_pos : 0 < st = omega only known.if-step-eq0.is in
+    let u = utf8_unfold (length buf - i) buf i (omega only ilt) in
+    let f = utf8_fuel_irrel (length buf - i - 1) (length buf - (i + st)) buf (i + st)
+              (omega only (ilt, st_pos)) omega
+    in
+    (omega only (known.utf8_step-step.ensures.bound, known.i.is),
+     grind only (known.utf8.invariant.1, known.utf8_step-step.ensures.val, known.i.is, ilt, st_pos, u, f))
+
+pub utf8-is_valid_utf8_simd-returns-then-i-len {𝓁} : utf8-is_valid_utf8_simd-returns-then-i-len-goal {𝓁}
+utf8-is_valid_utf8_simd-returns-then-i-len known =
+    let buf = known.args.buf.now in
+    let i = known.utf8s.i in
+    let nxt = known.simd_find_non_ascii-next.result in
+    let bnd = known.simd_find_non_ascii-next.ensures.bounds in
+    let nxt_eq : nxt ≡ length buf = omega only (bnd.1, known.if-i-len.is, known.len-2.ensures.value) in
+    let n = nxt - i in
+    let add_eq : i + n ≡ length buf = omega only (bnd.0, nxt_eq) in
+    let sk = utf8_skip_ascii n buf i (omega only add_eq)
+               (λ k ge lt. known.simd_find_non_ascii-next.ensures.clean k ge (omega only (lt, add_eq, nxt_eq)))
+    in
+    let at_end : utf8_valid_go (length buf - (i + n)) buf (i + n) ≡ true =
+      let eq0 : length buf - (i + n) ≡ 0 = omega only add_eq in
+      grind only (eq0, add_eq)
+    in
+    sym (sym known.utf8s.invariant.1 ∙ sk ∙ at_end)
+
+pub utf8-is_valid_utf8_simd-returns-then-step-eq0 {𝓁} : utf8-is_valid_utf8_simd-returns-then-step-eq0-goal {𝓁}
+utf8-is_valid_utf8_simd-returns-then-step-eq0 known =
+    let buf = known.args.buf.now in
+    let i = known.utf8s.i in
+    let nxt = known.simd_find_non_ascii-next.result in
+    let bnd = known.simd_find_non_ascii-next.ensures.bounds in
+    let n = nxt - i in
+    let add_eq : i + n ≡ nxt = omega only bnd.0 in
+    let sk = utf8_skip_ascii n buf i (omega only (add_eq, bnd.1))
+               (λ k ge lt. known.simd_find_non_ascii-next.ensures.clean k ge (omega only (lt, add_eq)))
+    in
+    let nxt_lt : nxt < length buf = omega only (known.if-i-len.is, known.len-2.ensures.value) in
+    let u = utf8_unfold (length buf - nxt) buf nxt (omega only nxt_lt) in
+    let at_bad : utf8_valid_go (length buf - nxt) buf nxt ≡ false =
+      grind only (u, nxt_lt, known.utf8_step-step.ensures.val, known.if-step-eq0.is)
+    in
+    let sk2 : utf8_valid_go (length buf - i) buf i ≡ utf8_valid_go (length buf - nxt) buf nxt =
+      rw (sym add_eq) sk
+    in
+    sym (sym known.utf8s.invariant.1 ∙ sk2 ∙ at_bad)
+
+pub utf8-is_valid_utf8_simd-utf8s-preserved {𝓁} : utf8-is_valid_utf8_simd-utf8s-preserved-goal {𝓁}
+utf8-is_valid_utf8_simd-utf8s-preserved known =
+    let buf = known.args.buf.now in
+    let i = known.utf8s.i in
+    let nxt = known.simd_find_non_ascii-next.result in
+    let bnd = known.simd_find_non_ascii-next.ensures.bounds in
+    let n = nxt - i in
+    let add_eq : i + n ≡ nxt = omega only bnd.0 in
+    let sk : utf8_valid_go (length buf - i) buf i ≡ utf8_valid_go (length buf - nxt) buf nxt =
+      rw (sym add_eq) (utf8_skip_ascii n buf i (omega only (add_eq, bnd.1))
+        (λ k ge lt. known.simd_find_non_ascii-next.ensures.clean k ge (omega only (lt, add_eq))))
+    in
+    let nxt_lt : nxt < length buf = omega only (known.if-i-len.is, known.len-2.ensures.value) in
+    let st = known.utf8_step-step.result in
+    let st_pos : 0 < st = omega only known.if-step-eq0.is in
+    let u = utf8_unfold (length buf - nxt) buf nxt (omega only nxt_lt) in
+    let f = utf8_fuel_irrel (length buf - nxt - 1) (length buf - (nxt + st)) buf (nxt + st)
+              (omega only (nxt_lt, st_pos)) omega
+    in
+    (omega only (known.utf8_step-step.ensures.bound, known.i.is),
+     grind only (known.utf8s.invariant.1, sk, u, f, nxt_lt, st_pos, known.utf8_step-step.ensures.val, known.i.is))
+
+-- ---- Span fuel & clean-span bulk-skip lemmas ----
+
+sanitize_fuel_irrel : (f1 f2 : ℕ) (buf : List ℕ) (pos prev stop_at : ℕ) →
+    stop_at - pos ≤ f1 →
+    stop_at - pos ≤ f2 →
+    sanitize_go f1 buf pos prev stop_at ≡ sanitize_go f2 buf pos prev stop_at
+sanitize_fuel_irrel zero zero _ _ _ _ _ _ = refl
+sanitize_fuel_irrel zero (suc _) buf pos prev stop_at h1 _ =
+    let ge : stop_at ≤ pos = omega only h1 in
+    grind only ge
+sanitize_fuel_irrel (suc _) zero buf pos prev stop_at _ h2 =
+    let ge : stop_at ≤ pos = omega only h2 in
+    grind only ge
+sanitize_fuel_irrel (suc k1) (suc k2) buf pos prev stop_at h1 h2 =
+    elim (split_bool (ltb pos stop_at)) [
+      | inr hge ↦ grind only hge
+      | inl hlt ↦
+          let m = detect_at prev buf pos in
+          elim (split_bool (ltb 0 m.1)) [
+            | inl hm ↦
+                let ih = sanitize_fuel_irrel k1 k2 buf (pos + m.1) (get_or buf (pos + m.1 - 1) 0) stop_at
+                           (grind only (h1, hlt, hm)) (grind only (h2, hlt, hm))
+                in
+                grind only (hlt, hm, ih)
+            | inr hz ↦
+                let ih = sanitize_fuel_irrel k1 k2 buf (pos + 1) (get_or buf pos 0) stop_at
+                           (grind only (h1, hlt)) (grind only (h2, hlt))
+                in
+                grind only (hlt, hz, ih)
+          ]
+    ]
+
+sanitize_unfold : (n : ℕ) (buf : List ℕ) (pos prev stop_at : ℕ) →
+    0 < n →
+    sanitize_go n buf pos prev stop_at ≡ sanitize_go (suc (n - 1)) buf pos prev stop_at
+sanitize_unfold n buf pos prev stop_at h =
+    let e : n ≡ suc (n - 1) = omega only h in
+    ap (λ m. sanitize_go m buf pos prev stop_at) e
+
+-- Clean span bulk-copy equivalence: when no byte in [pos .. pos+n) can match (all triggers > +64),
+-- sanitize_go simply copies take n (drop pos buf) verbatim and advances to pos + n!
+sanitize_clean_span : (n : ℕ) (buf : List ℕ) (pos prev stop_at : ℕ) →
+    0 < n →
+    pos + n ≤ stop_at →
+    stop_at ≤ length buf →
+    ((p : ℕ) (pv : ℕ) → pos ≤ p → p < pos + n → detect_at pv buf p ≡ (KIND_NONE, 0)) →
+    let r = sanitize_go (stop_at - pos) buf pos prev stop_at in
+    let r2 = sanitize_go (stop_at - (pos + n)) buf (pos + n) (get_or buf (pos + n - 1) 0) stop_at in
+    (r.0 ≡ take n (drop pos buf) ++ r2.0)
+    × (r.1 ≡ r2.1)
+    × (r.2 ≡ r2.2)
+    × (r.3 ≡ r2.3)
+sanitize_clean_span zero _ _ _ _ h _ _ _ = absurd (omega only h)
+sanitize_clean_span (suc zero) buf pos prev stop_at _ bd slen no_det =
+    let plt : pos < stop_at = omega only bd in
+    let u = sanitize_unfold (stop_at - pos) buf pos prev stop_at (omega only plt) in
+    let dm = no_det pos prev omega omega in
+    let eq_rem : stop_at - pos - 1 ≡ stop_at - (pos + 1) = omega only plt in
+    let eq_p1 : pos + suc zero ≡ pos + 1 = omega in
+    let eq_prev : pos + suc zero - 1 ≡ pos = omega in
+    let tk1 : take 1 (drop pos buf) ≡ [ get_or buf pos 0 ] =
+      let d_eq = drop-eq-get_or-cons buf pos 0 (omega only (bd, slen)) in
+      ap (take 1) d_eq
+    in
+    (grind only (u, dm, eq_rem, eq_p1, eq_prev, tk1, plt),
+     grind only (u, dm, eq_rem, eq_p1, eq_prev, plt),
+     grind only (u, dm, eq_rem, eq_p1, eq_prev, plt),
+     grind only (u, dm, eq_rem, eq_p1, eq_prev, plt))
+sanitize_clean_span (suc (suc k)) buf pos prev stop_at _ bd slen no_det =
+    let plt : pos < stop_at = omega only bd in
+    let u = sanitize_unfold (stop_at - pos) buf pos prev stop_at (omega only plt) in
+    let dm = no_det pos prev omega omega in
+    let eq_rem : stop_at - pos - 1 ≡ stop_at - (pos + 1) = omega only plt in
+    let b0 = get_or buf pos 0 in
+    let ih = sanitize_clean_span (suc k) buf (pos + 1) b0 stop_at omega (omega only bd) slen
+               (λ p pv ge lt. no_det p pv (omega only ge) (omega only lt))
+    in
+    let eq_end : (pos + 1) + suc k ≡ pos + suc (suc k) = omega in
+    let d_eq = drop-eq-get_or-cons buf pos 0 (omega only (bd, slen)) in
+    let tk_eq : take (suc (suc k)) (drop pos buf) ≡ b0 ∷ take (suc k) (drop (pos + 1) buf) =
+      let e1 : suc pos ≡ pos + 1 = omega in ap (take (suc (suc k))) d_eq ∙ ap (λ x. b0 ∷ take (suc k) (drop x buf)) e1
+    in
+    (grind only (u, dm, eq_rem, ih.0, eq_end, tk_eq, plt),
+     grind only (u, dm, eq_rem, ih.1, eq_end, plt),
+     grind only (u, dm, eq_rem, ih.2, eq_end, plt),
+     grind only (u, dm, eq_rem, ih.3, eq_end, plt))
+
+
+match_step_inv :
+    (out0 out_cur out_next : List ℕ) (buf : List ℕ) (i stop_at cur_prev mlen kind next_prev : ℕ)
+    (c_sec c_card c_email c_ssn c_ip n_sec n_card n_email n_ssn n_ip : ℕ)
+    (full_out : List ℕ) (full_pos full_prev : ℕ) (full_c : CountsSpec) →
+    i < stop_at →
+    0 < mlen →
+    i + mlen ≤ length buf →
+    detect_at cur_prev buf i ≡ (kind, mlen) →
+    get_or buf (i + mlen - 1) 0 ≡ next_prev →
+    out_next ≡ out_cur ++ tag_of kind →
+    c_sec ≤ i → c_card ≤ i → c_email ≤ i → c_ssn ≤ i → c_ip ≤ i →
+    (n_sec, n_card, n_email, n_ssn, n_ip) ≡ bump_kind (c_sec, c_card, c_email, c_ssn, c_ip) kind →
+    (let r = sanitize_go (stop_at - i) buf i cur_prev stop_at in
+     (out_cur ++ r.0 ≡ out0 ++ full_out)
+     × (r.1 ≡ full_pos)
+     × (r.2 ≡ full_prev)
+     × (c_sec + r.3.0 ≡ full_c.0)
+     × (c_card + r.3.1 ≡ full_c.1)
+     × (c_email + r.3.2 ≡ full_c.2)
+     × (c_ssn + r.3.3 ≡ full_c.3)
+     × (c_ip + r.3.4 ≡ full_c.4)) →
+    (i + mlen ≤ length buf)
+    × (n_sec ≤ i + mlen)
+    × (n_card ≤ i + mlen)
+    × (n_email ≤ i + mlen)
+    × (n_ssn ≤ i + mlen)
+    × (n_ip ≤ i + mlen)
+    × (let r2 = sanitize_go (stop_at - (i + mlen)) buf (i + mlen) next_prev stop_at in
+       (out_next ++ r2.0 ≡ out0 ++ full_out)
+       × (r2.1 ≡ full_pos)
+       × (r2.2 ≡ full_prev)
+       × (n_sec + r2.3.0 ≡ full_c.0)
+       × (n_card + r2.3.1 ≡ full_c.1)
+       × (n_email + r2.3.2 ≡ full_c.2)
+       × (n_ssn + r2.3.3 ≡ full_c.3)
+       × (n_ip + r2.3.4 ≡ full_c.4))
+match_step_inv out0 out_cur out_next buf i stop_at cur_prev mlen kind next_prev
+    c_sec c_card c_email c_ssn c_ip n_sec n_card n_email n_ssn n_ip
+    full_out full_pos full_prev full_c
+    ilt mpos mbnd d_eq p_eq o_eq cs cc ce cn ci bmp inv =
+    let u = sanitize_unfold (stop_at - i) buf i cur_prev stop_at (omega only ilt) in
+    let f = sanitize_fuel_irrel (stop_at - i - 1) (stop_at - (i + mlen)) buf (i + mlen) next_prev stop_at
+              (omega only (ilt, mpos)) omega
+    in
+    let r2 = sanitize_go (stop_at - (i + mlen)) buf (i + mlen) next_prev stop_at in
+    let r_eq : sanitize_go (stop_at - i) buf i cur_prev stop_at
+             ≡ (tag_of kind ++ r2.0, r2.1, r2.2, bump_kind r2.3 kind) =
+      grind only (u, f, ilt, mpos, d_eq, p_eq)
+    in
+    (mbnd,
+     grind only (mpos, cs, bmp),
+     grind only (mpos, cc, bmp),
+     grind only (mpos, ce, bmp),
+     grind only (mpos, cn, bmp),
+     grind only (mpos, ci, bmp),
+     (grind only (o_eq, r_eq, inv.0, append_assoc),
+      grind only (r_eq, inv.1),
+      grind only (r_eq, inv.2),
+      grind only (r_eq, inv.3, bmp),
+      grind only (r_eq, inv.4, bmp),
+      grind only (r_eq, inv.5, bmp),
+      grind only (r_eq, inv.6, bmp),
+      grind only (r_eq, inv.7, bmp)))
+
+-- ---- Span scalar & SIMD loop-preserved proofs ----
+
+pub span-sanitize_prefix_scalar-scan-preserved {𝓁} : span-sanitize_prefix_scalar-scan-preserved-goal {𝓁}
+span-sanitize_prefix_scalar-scan-preserved known =
+    let buf = known.args.buf.now in
+    let i = known.scan.i in
+    let stop_at = known.args.stop_at in
+    let ilt : i < stop_at = known.scan-test.is in
+    let u = sanitize_unfold (stop_at - i) buf i known.scan.cur_prev stop_at (omega only ilt) in
+    let inv = known.scan.invariant in
+    elim known.if-mlen-gt0.branch [
+      | inl way ↦
+          let mlen = known.detect_at-kind.result.1 in
+          let kind = known.detect_at-kind.result.0 in
+          let next_i = i + mlen in
+          let f = sanitize_fuel_irrel (stop_at - i - 1) (stop_at - next_i) buf next_i way.element-buf.value stop_at
+                    (omega only (ilt, way.if-mlen-gt0.is)) omega
+          in
+          let prev_eq : get_or buf (next_i - 1) 0 ≡ way.element-buf.value =
+            let glt : next_i - 1 < length buf = omega only (known.detect_at-kind.ensures.bound, way.if-mlen-gt0.is) in
+            grind only (way.element-buf.is, get_elem?-eq-get_or buf 0 glt)
+          in
+          let inv_step = inv.6 in
+          elim way.if-kind-eq1.branch [
+            | inl w1 ↦ grind (with_elements, append_assoc, u, f, prev_eq, inv_step)
+            | inr w1 ↦
+                elim w1.if-kind-eq2.branch [
+                  | inl w2 ↦ grind (with_elements, append_assoc, u, f, prev_eq, inv_step)
+                  | inr w2 ↦
+                      elim w2.if-kind-eq3.branch [
+                        | inl w3 ↦ grind (with_elements, append_assoc, u, f, prev_eq, inv_step)
+                        | inr w3 ↦
+                            elim w3.if-kind-eq4.branch [
+                              | inl w4 ↦ grind (with_elements, append_assoc, u, f, prev_eq, inv_step)
+                              | inr w4 ↦
+                                  elim w4.if-kind-eq5.branch [
+                                    | inl w5 ↦ grind (with_elements, append_assoc, u, f, prev_eq, inv_step)
+                                    | inr w5 ↦ grind only (append_assoc, u, f, prev_eq, inv_step, known.detect_at-kind.ensures.val, known.detect_at-kind.ensures.bound, known.scan.invariant.0, known.scan.invariant.1, known.scan.invariant.2, known.scan.invariant.3, known.scan.invariant.4, known.scan.invariant.5, way.if-mlen-gt0.is, way.redaction_tag.ensures.value, way.extend_from_copies.ensures.value, way.i.is, way.out-is, way.c_sec-is, way.c_card-is, way.c_email-is, way.c_ssn-is, way.c_ip-is, way.cur_prev-is, way.i-is, w1.if-kind-eq1.is, w1.c_sec-is, w1.c_card-is, w1.c_email-is, w1.c_ssn-is, w1.c_ip-is, w2.if-kind-eq2.is, w2.c_card-is, w2.c_email-is, w2.c_ssn-is, w2.c_ip-is, w3.if-kind-eq3.is, w3.c_email-is, w3.c_ssn-is, w3.c_ip-is, w4.if-kind-eq4.is, w4.c_ssn-is, w4.c_ip-is, w5.if-kind-eq5.is, w5.c_ip-is, ilt)
+                                  ]
+                            ]
+                      ]
+                ]
+          ]
+      | inr way ↦
+          let eq_rem : stop_at - i - 1 ≡ stop_at - (i + 1) = omega only ilt in
+          let b_eq : get_or buf i 0 ≡ way.element-buf.value =
+            let glt : i < length buf = omega only (ilt, known.requires) in
+            grind only (way.element-buf.is, get_elem?-eq-get_or buf 0 glt)
+          in
+          grind (with_elements, append_assoc, u, eq_rem, b_eq, inv.6)
+    ]
+
+pub span-sanitize_prefix_simd-scan-preserved {𝓁} : span-sanitize_prefix_simd-scan-preserved-goal {𝓁}
+span-sanitize_prefix_simd-scan-preserved known =
+    let buf = known.args.buf.now in
+    let i = known.scan.i in
+    let stop_at = known.args.stop_at in
+    let ilt : i < stop_at = known.scan-test.is in
+    let inv = known.scan.invariant in
+    elim known.if-safe_end-i.branch [
+      | inl bulk ↦
+          let se = known.if-trig-len.safe_end in
+          let trig = known.simd_find_next_trigger-trig.result in
+          let n = se - i in
+          let add_eq : i + n ≡ se = omega only bulk.if-safe_end-i.is in
+          let se_le_stop : se ≤ stop_at =
+            elim known.if-trig-len.branch [
+              | inl at_end ↦ omega only at_end.safe_end-is
+              | inr mid ↦
+                  elim mid.if-trig-gt64.branch [
+                    | inl gt64 ↦
+                        elim gt64.if-cand-stop_at.branch [
+                          | inl c1 ↦ omega only (c1.if-cand-stop_at.is, c1.safe_end-is, gt64.safe_end-is, mid.safe_end-is)
+                          | inr c2 ↦ omega only (c2.safe_end-is, gt64.safe_end-is, mid.safe_end-is)
+                        ]
+                    | inr le64 ↦ omega only (le64.safe_end-is, mid.safe_end-is)
+                  ]
+            ]
+          in
+          let no_det : (p : ℕ) (pv : ℕ) → i ≤ p → p < i + n → detect_at pv buf p ≡ (KIND_NONE, 0) =
+            λ p pv ge lt.
+              detect_zero_of_no_trigger pv buf p
+                (λ k kle pk_lt.
+                  let pk_lt_trig : p + k < trig =
+                    elim known.if-trig-len.branch [
+                      | inl at_end ↦ omega only (pk_lt, at_end.if-trig-len.is, known.len.ensures.value)
+                      | inr mid ↦
+                          elim mid.if-trig-gt64.branch [
+                            | inl gt64 ↦
+                                elim gt64.if-cand-stop_at.branch [
+                                  | inl c1 ↦ omega only (lt, add_eq, kle, c1.safe_end-is, gt64.safe_end-is, mid.safe_end-is, gt64.cand.is)
+                                  | inr c2 ↦ omega only (lt, add_eq, kle, c2.safe_end-is, c2.if-cand-stop_at.is, gt64.safe_end-is, mid.safe_end-is, gt64.cand.is)
+                                ]
+                            | inr le64 ↦ absurd (omega only (bulk.if-safe_end-i.is, le64.safe_end-is, mid.safe_end-is))
+                          ]
+                    ]
+                  in
+                  known.simd_find_next_trigger-trig.ensures.clean (p + k) (omega only ge) pk_lt_trig)
+          in
+          let cs = sanitize_clean_span n buf i known.scan.cur_prev stop_at
+                     (omega only bulk.if-safe_end-i.is) (omega only (add_eq, se_le_stop)) known.requires no_det
+          in
+          let sl_eq : bulk.index.result.now ≡ take n (drop i buf) =
+            grind (with_elements, drop-take, bulk.index.ensures.value, add_eq)
+          in
+          let prev_eq : get_or buf (se - 1) 0 ≡ bulk.element-buf.value =
+            let glt : se - 1 < length buf = omega only (bulk.if-safe_end-i.is, se_le_stop, known.requires) in
+            grind only (bulk.element-buf.is, get_elem?-eq-get_or buf 0 glt)
+          in
+          grind (with_elements, append_assoc, cs.0, cs.1, cs.2, cs.3, sl_eq, prev_eq, add_eq, se_le_stop, inv.6)
+      | inr slow ↦
+          elim slow.if-mlen-gt0.branch [
+            | inl way ↦
+                let mlen = slow.detect_at-kind.result.1 in
+                let kind = slow.detect_at-kind.result.0 in
+                let next_i = i + mlen in
+                let prev_eq : get_or buf (next_i - 1) 0 ≡ way.element-buf.value =
+                  let glt : next_i - 1 < length buf = omega only (slow.detect_at-kind.ensures.bound, way.if-mlen-gt0.is) in
+                  grind only (way.element-buf.is, get_elem?-eq-get_or buf 0 glt)
+                in
+                let bmp : (way.if-kind-eq1.c_sec, way.if-kind-eq1.c_card, way.if-kind-eq1.c_email, way.if-kind-eq1.c_ssn, way.if-kind-eq1.c_ip)
+                        ≡ bump_kind (known.scan.c_sec, known.scan.c_card, known.scan.c_email, known.scan.c_ssn, known.scan.c_ip) kind =
+                  elim way.if-kind-eq1.branch [
+                    | inl w1 ↦ grind only (w1.if-kind-eq1.is, w1.c_sec.is, w1.c_sec-is, w1.c_card-is, w1.c_email-is, w1.c_ssn-is, w1.c_ip-is)
+                    | inr w1 ↦
+                        elim w1.if-kind-eq2.branch [
+                          | inl w2 ↦ grind only (w1.if-kind-eq1.is, w1.c_sec-is, w1.c_card-is, w1.c_email-is, w1.c_ssn-is, w1.c_ip-is, w2.if-kind-eq2.is, w2.c_card.is, w2.c_card-is, w2.c_email-is, w2.c_ssn-is, w2.c_ip-is)
+                          | inr w2 ↦
+                              elim w2.if-kind-eq3.branch [
+                                | inl w3 ↦ grind only (w1.if-kind-eq1.is, w1.c_sec-is, w1.c_card-is, w1.c_email-is, w1.c_ssn-is, w1.c_ip-is, w2.if-kind-eq2.is, w2.c_card-is, w2.c_email-is, w2.c_ssn-is, w2.c_ip-is, w3.if-kind-eq3.is, w3.c_email.is, w3.c_email-is, w3.c_ssn-is, w3.c_ip-is)
+                                | inr w3 ↦
+                                    elim w3.if-kind-eq4.branch [
+                                      | inl w4 ↦ grind only (w1.if-kind-eq1.is, w1.c_sec-is, w1.c_card-is, w1.c_email-is, w1.c_ssn-is, w1.c_ip-is, w2.if-kind-eq2.is, w2.c_card-is, w2.c_email-is, w2.c_ssn-is, w2.c_ip-is, w3.if-kind-eq3.is, w3.c_email-is, w3.c_ssn-is, w3.c_ip-is, w4.if-kind-eq4.is, w4.c_ssn.is, w4.c_ssn-is, w4.c_ip-is)
+                                      | inr w4 ↦
+                                          elim w4.if-kind-eq5.branch [
+                                            | inl w5 ↦ grind only (w1.if-kind-eq1.is, w1.c_sec-is, w1.c_card-is, w1.c_email-is, w1.c_ssn-is, w1.c_ip-is, w2.if-kind-eq2.is, w2.c_card-is, w2.c_email-is, w2.c_ssn-is, w2.c_ip-is, w3.if-kind-eq3.is, w3.c_email-is, w3.c_ssn-is, w3.c_ip-is, w4.if-kind-eq4.is, w4.c_ssn-is, w4.c_ip-is, w5.if-kind-eq5.is, w5.c_ip.is, w5.c_ip-is)
+                                            | inr w5 ↦ grind only (w1.if-kind-eq1.is, w1.c_sec-is, w1.c_card-is, w1.c_email-is, w1.c_ssn-is, w1.c_ip-is, w2.if-kind-eq2.is, w2.c_card-is, w2.c_email-is, w2.c_ssn-is, w2.c_ip-is, w3.if-kind-eq3.is, w3.c_email-is, w3.c_ssn-is, w3.c_ip-is, w4.if-kind-eq4.is, w4.c_ssn-is, w4.c_ip-is, w5.if-kind-eq5.is, w5.c_ip-is)
+                                          ]
+                                    ]
+                              ]
+                        ]
+                  ]
+                in
+                let full = sanitize_prefix known.args.prev buf stop_at in
+                let ms = match_step_inv known.args.out.old known.scan.out way.borrow-extend_from_copies-then-mlen-gt0.new buf i stop_at known.scan.cur_prev mlen kind way.element-buf.value
+                           known.scan.c_sec known.scan.c_card known.scan.c_email known.scan.c_ssn known.scan.c_ip
+                           way.if-kind-eq1.c_sec way.if-kind-eq1.c_card way.if-kind-eq1.c_email way.if-kind-eq1.c_ssn way.if-kind-eq1.c_ip
+                           full.0 full.1 full.2 full.3
+                           ilt way.if-mlen-gt0.is slow.detect_at-kind.ensures.bound
+                           (sym slow.detect_at-kind.ensures.val) prev_eq
+                           (grind only (way.extend_from_copies-then-mlen-gt0.ensures.value, way.redaction_tag.ensures.value))
+                           inv.1 inv.2 inv.3 inv.4 inv.5 bmp inv.6
+                in
+                grind only (ms, way.i.is, way.out-is, way.c_sec-is, way.c_card-is, way.c_email-is, way.c_ssn-is, way.c_ip-is, way.cur_prev-is, way.i-is, slow.out-is, slow.c_sec-is, slow.c_card-is, slow.c_email-is, slow.c_ssn-is, slow.c_ip-is, slow.cur_prev-is, slow.i-is)
+            | inr way ↦
+                let u = sanitize_unfold (stop_at - i) buf i known.scan.cur_prev stop_at (omega only ilt) in
+                let eq_rem : stop_at - i - 1 ≡ stop_at - (i + 1) = omega only ilt in
+                let b_eq : get_or buf i 0 ≡ way.element-buf.value =
+                  let glt : i < length buf = omega only (ilt, known.requires) in
+                  grind only (way.element-buf.is, get_elem?-eq-get_or buf 0 glt)
+                in
+                let d_eq = sym slow.detect_at-kind.ensures.val in
+                let m_zero : slow.detect_at-kind.result.1 ≡ 0 = omega only way.if-mlen-gt0.is in
+                let i1_le : i + 1 ≤ length buf = omega only (ilt, known.requires) in
+                grind only (append_assoc, u, eq_rem, b_eq, d_eq, m_zero, i1_le, ilt, inv.1, inv.2, inv.3, inv.4, inv.5, inv.6, way.push.ensures.value, way.i.is, way.out-is, way.c_sec-is, way.c_card-is, way.c_email-is, way.c_ssn-is, way.c_ip-is, way.cur_prev-is, way.i-is, slow.out-is, slow.c_sec-is, slow.c_card-is, slow.c_email-is, slow.c_ssn-is, slow.c_ip-is, slow.cur_prev-is, slow.i-is)
+          ]
+    ]
+
+pub span-sanitize_span-returns-clause-no_leakage {𝓁} : span-sanitize_span-returns-clause-no_leakage-goal {𝓁}
+span-sanitize_span-returns-clause-no_leakage known =
+    λ hprev hout.
+      let buf = known.args.buf.now in
+      let out_eq : known.args.out.new ≡ (sanitize_span 0 buf).0 =
+        elim known.if-use_simd.branch [
+          | inl way ↦ grind only (hprev, hout, way.len.ensures.value, way.sanitize_prefix_simd-counts.ensures.val)
+          | inr way ↦ grind only (hprev, hout, way.len-else-use_simd.ensures.value, way.sanitize_prefix_scalar-counts.ensures.val)
+        ]
+      in
+      rw out_eq (sanitize_span_non_leakage buf)
+
+-- ---- ChunkSanitizer in-place shift & JSONL fast-path / receipt proofs ----
+
+take_append_exact : {A : Type 0} (a b : List A) → take (length a) (a ++ b) ≡ a
+take_append_exact [] _ = refl
+take_append_exact (x ∷ xs) b = ap (λ ys. x ∷ ys) (take_append_exact xs b)
+
+take_copy_tail : {A : Type 0} (xs : List A) (e : ℕ) →
+    e ≤ length xs →
+    let n = length xs - e in
+    take n (take 0 xs ++ (take n (drop e xs) ++ drop (0 + n) xs)) ≡ drop e xs
+take_copy_tail xs e _ =
+    let n = length xs - e in
+    let ld : length (drop e xs) ≡ n = length-drop e xs in
+    let tl : take n (drop e xs) ≡ drop e xs =
+      ap (λ m. take m (drop e xs)) (sym ld) ∙ take-length (drop e xs)
+    in
+    let ta : take n (drop e xs ++ drop (0 + n) xs) ≡ drop e xs =
+      ap (λ m. take m (drop e xs ++ drop (0 + n) xs)) (sym ld) ∙ take_append_exact (drop e xs) (drop (0 + n) xs)
+    in
+    grind only (tl, ta)
+
+nil_of_len0 : {A : Type 0} (xs : List A) → length xs ≡ 0 → xs ≡ []
+nil_of_len0 [] _ = refl
+nil_of_len0 (_ ∷ _) h = absurd (omega only h)
+
+pub chunk-impl-ChunkSanitizer-push-returns {𝓁} : chunk-impl-ChunkSanitizer-push-returns-goal {𝓁}
+chunk-impl-ChunkSanitizer-push-returns known =
+    let buf = known.borrow-extend_from_copies.new in
+    elim known.if-len-gt2049.branch [
+      | inr hsmall ↦
+          grind (with_elements, append-nil, hsmall.if-len-gt2049.is, known.len.ensures.value, known.extend_from_copies.ensures.value, hsmall.end-out, hsmall.self-prev-is, hsmall.self-pending-is, known.end-self)
+      | inl hbig ↦
+          let end_pos = hbig.if-use_simd.value-field-0 in
+          let end_le : end_pos ≤ length buf =
+            elim hbig.if-use_simd.branch [
+              | inl w ↦ grind (with_elements, w.deref.ensures.value, w.sanitize_prefix_simd-end_pos.ensures.end_bound, w.value-field-0-is)
+              | inr w ↦ grind (with_elements, w.deref-else-use_simd.ensures.value, w.sanitize_prefix_scalar-end_pos.ensures.end_bound, w.value-field-0-is)
+            ]
+          in
+          let ct = take_copy_tail buf end_pos end_le in
+          let pend_eq : hbig.borrow-truncate.new ≡ drop end_pos buf =
+            grind only (hbig.truncate.ensures.keeps, hbig.as_mut_slice.ensures.before, hbig.as_mut_slice.ensures.after, hbig.end-value, hbig.copy_run.ensures.value, hbig.tail_len.is, hbig.len-then-len-gt2049-2.ensures.value, ct)
+          in
+          elim hbig.if-use_simd.branch [
+            | inl w ↦
+                grind (with_elements, pend_eq, hbig.if-len-gt2049.is, known.len.ensures.value, known.extend_from_copies.ensures.value, hbig.len-then-len-gt2049.ensures.value, hbig.stop_at.is, w.deref.ensures.value, w.sanitize_prefix_simd-end_pos.ensures.val, w.value-field-0-is, w.value-field-1-is, hbig.self-prev-is, hbig.self-pending-is, known.end-self)
+            | inr w ↦
+                grind (with_elements, pend_eq, hbig.if-len-gt2049.is, known.len.ensures.value, known.extend_from_copies.ensures.value, hbig.len-then-len-gt2049.ensures.value, hbig.stop_at.is, w.deref-else-use_simd.ensures.value, w.sanitize_prefix_scalar-end_pos.ensures.val, w.value-field-0-is, w.value-field-1-is, hbig.self-prev-is, hbig.self-pending-is, known.end-self)
+          ]
+    ]
+
+pub jsonl-copy_clean_json_span-returns-clause-val {𝓁} : jsonl-copy_clean_json_span-returns-clause-val-goal {𝓁}
+jsonl-copy_clean_json_span-returns-clause-val known =
+    let cl = clean_json_span_identity known.args.buf.now known.requires in
+    grind only (known.extend_from_copies.ensures.value, cl.0)
+
+pub jsonl-copy_clean_json_span-returns-clause-no_leakage {𝓁} : jsonl-copy_clean_json_span-returns-clause-no_leakage-goal {𝓁}
+jsonl-copy_clean_json_span-returns-clause-no_leakage known =
+    (clean_json_span_identity known.args.buf.now known.requires).1
+
+pub jsonl-parse_json_string-copy_clean_json_span-requires {𝓁} : jsonl-parse_json_string-copy_clean_json_span-requires-goal {𝓁}
+jsonl-parse_json_string-copy_clean_json_span-requires known k klt =
+    let line = known.args.line.now in
+    let i = known.i.result in
+    let stop = known.simd_find_next_json_stop-stop.result in
+    let bnd = known.simd_find_next_json_stop-stop.ensures.bounds in
+    let sl_eq : known.index.result.now ≡ take (stop - i) (drop i line) =
+      grind (with_elements, drop-take, known.index.ensures.value, bnd.0, bnd.1)
+    in
+    let ld = length-drop i line in
+    let lsl : length (take (stop - i) (drop i line)) ≡ stop - i =
+      length-take_of_le (stop - i) (drop i line) (omega only (bnd.0, bnd.1, ld))
+    in
+    let k_lt_diff : k < stop - i = grind only (klt, sl_eq, lsl) in
+    let g_eq : get_or known.index.result.now k 0 ≡ get_or line (i + k) 0 =
+      ap (λ xs. get_or xs k 0) sl_eq ∙ get_or-take (stop - i) (drop i line) k 0 k_lt_diff ∙ get_or-drop i line k 0
+    in
+    grind only (g_eq, known.simd_find_next_json_stop-stop.ensures.clean (i + k) omega (omega only (bnd.0, k_lt_diff)))
+
+pub jsonl-impl-JsonlStreamGate-finish-returns {𝓁} : jsonl-impl-JsonlStreamGate-finish-returns-goal {𝓁}
+jsonl-impl-JsonlStreamGate-finish-returns known =
+    elim known.if-dropping_oversized.branch [
+      | inl w ↦ grind only (w.clear.ensures.empties, w.record_quarantined.ensures.value)
+      | inr w ↦
+          elim w.if-not-is_empty.branch [
+            | inl w1 ↦ grind only (w.if-dropping_oversized.is, w1.record_pending_line.ensures.value)
+            | inr w2 ↦
+                let eq_nil : known.args.self.old.pending_line ≡ [] =
+                  nil_of_len0 known.args.self.old.pending_line (grind only (w.is_empty.ensures.value, w2.if-not-is_empty.is))
+                in
+                grind only (known.requires, w.if-dropping_oversized.is, w2.end-self, eq_nil)
+          ]
+    ]

@@ -1,0 +1,680 @@
+from Prim.Native.Nat use min, suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.detectors.specs.Card use card_scan_go, luhn_valid, match_card
+from Rattle.detectors.specs.Chars use
+    KIND_CARD, KIND_EMAIL, KIND_IP, KIND_NONE, KIND_SECRET, KIND_SSN, MAX_TOKEN_LEN,
+    TRIGGER_LOOKAHEAD, is_alnum, is_alpha, is_digit, is_email_domain, is_email_local,
+    is_secret_char, is_trigger_byte, is_upper_or_digit, left_ok, right_ok
+from Rattle.detectors.specs.Detect use detect_at, detect_len, pick_best
+from Rattle.detectors.specs.Email use email_domain_go, email_local_go, match_email
+from Rattle.detectors.specs.Ipv4 use match_ipv4, parse_octet
+from Rattle.detectors.specs.Secret use
+    akia_body_go, match_akia, match_ghp, match_jwt, match_secret, match_sk, secret_seg_go,
+    secret_tail_go
+from Rattle.detectors.specs.Ssn use match_ssn
+from native.Bool use eqb, leb, ltb
+from native.List use get_or, length
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use refl, ◌≡◌
+
+pub split_bool : (b : Bool) → (b ≡ true) ⊎ (b ≡ false)
+split_bool true = inl refl
+split_bool false = inr refl
+
+pub and_l : {a b : Bool} → (a && b) ≡ true → a ≡ true
+and_l {a = false} h = absurd (cc only h)
+and_l {a = true} _ = refl
+
+pub and_r : {a b : Bool} → (a && b) ≡ true → b ≡ true
+and_r {a = false} h = absurd (cc only h)
+and_r {a = true} h = h
+
+pub cond_gt0 : {b : Bool} {n : ℕ} → 0 < cond b n 0 → (b ≡ true) × (0 < n) × (cond b n 0 ≡ n)
+cond_gt0 {b = false} h = absurd (omega only h)
+cond_gt0 {b = true} h = (refl, h, refl)
+
+-- ---- 1. SSN properties ----
+
+pub match_ssn_props : (prev : ℕ) (buf : List ℕ) (pos : ℕ) →
+    let n = match_ssn prev buf pos in
+    (n ≤ MAX_TOKEN_LEN)
+    × (0 < n →
+        (pos + n ≤ length buf)
+        × (left_ok prev ≡ true)
+        × (is_alnum (get_or buf pos 0) ≡ true)
+        × (is_alnum (get_or buf (pos + n - 1) 0) ≡ true)
+        × (right_ok buf (pos + n) ≡ true)
+        × ((k : ℕ) × (k ≤ TRIGGER_LOOKAHEAD) × (pos + k < length buf) × (is_trigger_byte (get_or buf (pos + k) 0) ≡ true)))
+match_ssn_props prev buf pos =
+    (grind_qf,
+     λ h.
+       let c = cond_gt0 h in
+       let ok = c.0 in
+       let h_rok : right_ok buf (pos + 11) ≡ true = and_r ok in
+       let r1 = and_l ok in
+       let h_d10 : is_digit (get_or buf (pos + 10) 0) ≡ true = and_r r1 in
+       let r2 = and_l (and_l (and_l (and_l (and_l (and_l (and_l (and_l (and_l (and_l r1))))))))) in
+       let h_d0 : is_digit (get_or buf pos 0) ≡ true = and_r r2 in
+       let r3 = and_l r2 in
+       let h_len : leb (pos + 11) (length buf) ≡ true = and_r r3 in
+       let h_lok : left_ok prev ≡ true = and_l r3 in
+       (grind only (c.2, h_len),
+        h_lok,
+        grind only h_d0,
+        grind only (c.2, h_d10),
+        grind only (c.2, h_rok),
+        (0, omega, grind only h_len, grind only h_d0)))
+
+-- ---- 2. IPv4 properties ----
+
+pub parse_octet_props : (buf : List ℕ) (pos : ℕ) →
+    let l = parse_octet buf pos in
+    (l ≤ 3)
+    × (0 < l →
+        (pos + l ≤ length buf)
+        × (is_digit (get_or buf pos 0) ≡ true)
+        × (is_digit (get_or buf (pos + l - 1) 0) ≡ true))
+parse_octet_props buf pos =
+    (grind_qf, λ h. (grind_qf only h, grind_qf only h, grind_qf only h))
+
+pub match_ipv4_props : (prev : ℕ) (buf : List ℕ) (pos : ℕ) →
+    let n = match_ipv4 prev buf pos in
+    (n ≤ MAX_TOKEN_LEN)
+    × (0 < n →
+        (pos + n ≤ length buf)
+        × (left_ok prev ≡ true)
+        × (is_alnum (get_or buf pos 0) ≡ true)
+        × (is_alnum (get_or buf (pos + n - 1) 0) ≡ true)
+        × (right_ok buf (pos + n) ≡ true)
+        × ((k : ℕ) × (k ≤ TRIGGER_LOOKAHEAD) × (pos + k < length buf) × (is_trigger_byte (get_or buf (pos + k) 0) ≡ true)))
+match_ipv4_props prev buf pos =
+    let p1 = parse_octet_props buf pos in
+    let l1 = parse_octet buf pos in
+    let p2 = pos + l1 + 1 in
+    let q2 = parse_octet_props buf p2 in
+    let l2 = parse_octet buf p2 in
+    let p3 = p2 + l2 + 1 in
+    let q3 = parse_octet_props buf p3 in
+    let l3 = parse_octet buf p3 in
+    let p4 = p3 + l3 + 1 in
+    let q4 = parse_octet_props buf p4 in
+    let l4 = parse_octet buf p4 in
+    let end = p4 + l4 in
+    let b0 = left_ok prev in
+    let b1 = ltb 0 l1 && ltb (pos + l1) (length buf) && eqb (get_or buf (pos + l1) 0) 46 in
+    let b2 = ltb 0 l2 && ltb (p2 + l2) (length buf) && eqb (get_or buf (p2 + l2) 0) 46 in
+    let b3 = ltb 0 l3 && ltb (p3 + l3) (length buf) && eqb (get_or buf (p3 + l3) 0) 46 in
+    let b4 = ltb 0 l4 && right_ok buf end in
+    (grind only (p1.0, q2.0, q3.0, q4.0),
+     λ h.
+       elim (split_bool b0) [
+         | inr f0 ↦ absurd (grind only (f0, h))
+         | inl t0 ↦
+             elim (split_bool b1) [
+               | inr f1 ↦ absurd (grind only (t0, f1, h))
+               | inl t1 ↦
+                   elim (split_bool b2) [
+                     | inr f2 ↦ absurd (grind only (t0, t1, f2, h))
+                     | inl t2 ↦
+                         elim (split_bool b3) [
+                           | inr f3 ↦ absurd (grind only (t0, t1, t2, f3, h))
+                           | inl t3 ↦
+                               elim (split_bool b4) [
+                                 | inr f4 ↦ absurd (grind only (t0, t1, t2, t3, f4, h))
+                                 | inl t4 ↦
+                                     let h1 : 0 < l1 = grind only t1 in
+                                     let h4 : 0 < l4 = grind only t4 in
+                                     let h_rok : right_ok buf end ≡ true = grind only t4 in
+                                     let n_eq : match_ipv4 prev buf pos ≡ end - pos =
+                                       grind only (t0, t1, t2, t3, t4)
+                                     in
+                                     let o1 = p1.1 h1 in
+                                     let o4 = q4.1 h4 in
+                                     let end_eq : pos + (end - pos) ≡ end = omega in
+                                     (grind only (n_eq, o4.0),
+                                      t0,
+                                      grind only o1.1,
+                                      grind only (n_eq, end_eq, o4.2, h4),
+                                      grind only (n_eq, end_eq, h_rok),
+                                      (0, omega, grind only (h1, o1.0), grind only o1.1))
+                               ]
+                         ]
+                   ]
+             ]
+       ])
+
+-- ---- 3. Card properties ----
+
+abbrev CardInv : (buf : List ℕ) (pos lim e : ℕ) → Type 0
+CardInv buf pos lim e =
+    (e ≡ 0)
+    ⊎ ((pos + 1 ≤ e) × (e ≤ lim) × (is_alnum (get_or buf (e - 1) 0) ≡ true) × (right_ok buf e ≡ true))
+
+pub card_scan_props :
+    (fuel : ℕ) (buf : List ℕ) (pos i digits : ℕ) (prev_sep : Bool) (best lim : ℕ) →
+    pos ≤ i →
+    i + fuel ≤ lim →
+    CardInv buf pos lim best →
+    CardInv buf pos lim (card_scan_go fuel buf pos i digits prev_sep best)
+card_scan_props zero _ _ _ _ _ _ _ _ _ inv = inv
+card_scan_props (suc k) buf pos i digits prev_sep best lim pi bd inv =
+    elim (split_bool (is_digit (get_or buf i 0))) [
+      | inr hd ↦
+          let c = not prev_sep && (eqb (get_or buf i 0) 32 || eqb (get_or buf i 0) 45) in
+          elim (split_bool c) [
+            | inr hs ↦ grind only (hd, hs, inv)
+            | inl hs ↦
+                let ih = card_scan_props k buf pos (i + 1) digits true best lim (omega only pi) (omega only bd) inv in
+                grind only (hd, hs, ih)
+          ]
+      | inl hd ↦
+          let d2 = digits + 1 in
+          let i2 = i + 1 in
+          let good = leb 13 d2 && right_ok buf i2 && luhn_valid buf pos i2 in
+          let best2 = cond good i2 best in
+          let inv2 : CardInv buf pos lim best2 =
+            elim (split_bool good) [
+              | inr hg ↦ grind only (hg, inv)
+              | inl hg ↦
+                  let b_eq : best2 ≡ i2 = grind only hg in
+                  let h_rok : right_ok buf i2 ≡ true = and_r (and_l hg) in
+                  inr (grind only (b_eq, pi), grind only (b_eq, bd), grind only (b_eq, hd, pi), grind only (b_eq, h_rok))
+            ]
+          in
+          elim (split_bool (ltb d2 19)) [
+            | inr hm ↦ grind only (hd, hm, inv2)
+            | inl hm ↦
+                let ih = card_scan_props k buf pos i2 d2 false best2 lim (omega only pi) (omega only bd) inv2 in
+                grind only (hd, hm, ih)
+          ]
+    ]
+
+pub match_card_props : (prev : ℕ) (buf : List ℕ) (pos : ℕ) →
+    let n = match_card prev buf pos in
+    (n ≤ MAX_TOKEN_LEN)
+    × (0 < n →
+        (pos + n ≤ length buf)
+        × (left_ok prev ≡ true)
+        × (is_alnum (get_or buf pos 0) ≡ true)
+        × (is_alnum (get_or buf (pos + n - 1) 0) ≡ true)
+        × (right_ok buf (pos + n) ≡ true)
+        × ((k : ℕ) × (k ≤ TRIGGER_LOOKAHEAD) × (pos + k < length buf) × (is_trigger_byte (get_or buf (pos + k) 0) ≡ true)))
+match_card_props prev buf pos =
+    elim (split_bool (ltb pos (length buf))) [
+      | inr hlt ↦ (grind only hlt, λ h. absurd (grind only (hlt, h)))
+      | inl hlt ↦
+          let lim = min (length buf) (pos + 37) in
+          let ci = card_scan_props (lim - pos) buf pos pos 0 false 0 lim omega (grind only hlt) (inl refl) in
+          elim ci [
+            | inl z ↦ (grind only z, λ h. absurd (grind only (z, h)))
+            | inr ok ↦
+                (grind only ok.1,
+                 λ h.
+                   (grind only (h, ok.0, ok.1),
+                    grind only h,
+                    grind only h,
+                    grind only (h, ok.0, ok.2),
+                    grind only (h, ok.0, ok.3),
+                    (0, omega, grind only h, grind only h)))
+          ]
+    ]
+
+-- ---- 4. Email properties ----
+
+pub email_local_bound : (fuel : ℕ) (buf : List ℕ) (i : ℕ) →
+    (i ≤ email_local_go fuel buf i) × (email_local_go fuel buf i ≤ i + fuel)
+email_local_bound zero _ _ = (omega, omega)
+email_local_bound (suc k) buf i =
+    elim (split_bool (is_email_local (get_or buf i 0))) [
+      | inr h ↦ (grind only h, grind only h)
+      | inl h ↦
+          let ih = email_local_bound k buf (i + 1) in
+          (grind only (h, ih.0), grind only (h, ih.1))
+    ]
+
+abbrev DomInv : (buf : List ℕ) (pos lim e : ℕ) → Type 0
+DomInv buf pos lim e =
+    (e ≡ 0)
+    ⊎ ((pos + 1 ≤ e) × (e ≤ lim) × (is_alnum (get_or buf (e - 1) 0) ≡ true) × (right_ok buf e ≡ true))
+
+pub email_domain_props :
+    (fuel : ℕ) (buf : List ℕ) (pos i labels cur_len : ℕ) (cur_alpha last_alnum : Bool) (best lim : ℕ) →
+    pos ≤ i →
+    i + fuel ≤ lim →
+    DomInv buf pos lim best →
+    DomInv buf pos lim (email_domain_go fuel buf i labels cur_len cur_alpha last_alnum best)
+email_domain_props zero _ _ _ _ _ _ _ _ _ _ _ inv = inv
+email_domain_props (suc k) buf pos i labels cur_len cur_alpha last_alnum best lim pi bd inv =
+    elim (split_bool (is_email_domain (get_or buf i 0))) [
+      | inr hdm ↦
+          let dot = eqb (get_or buf i 0) 46 && ltb 0 cur_len && last_alnum in
+          elim (split_bool dot) [
+            | inr hdt ↦ grind only (hdm, hdt, inv)
+            | inl hdt ↦
+                let ih = email_domain_props k buf pos (i + 1) (labels + 1) 0 true false best lim (omega only pi) (omega only bd) inv in
+                grind only (hdm, hdt, ih)
+          ]
+      | inl hdm ↦
+          let bad_dash = eqb cur_len 0 && not (is_alnum (get_or buf i 0)) in
+          elim (split_bool bad_dash) [
+            | inl hbd ↦ grind only (hdm, hbd, inv)
+            | inr hbd ↦
+                let cur_len2 = cur_len + 1 in
+                let cur_alpha2 = cur_alpha && is_alpha (get_or buf i 0) in
+                let last_alnum2 = is_alnum (get_or buf i 0) in
+                let i2 = i + 1 in
+                let valid_end = leb 1 labels && leb 2 cur_len2 && cur_alpha2 && right_ok buf i2 && not (eqb (get_or buf i2 0) 64) in
+                let best2 = cond valid_end i2 best in
+                let inv2 : DomInv buf pos lim best2 =
+                  elim (split_bool valid_end) [
+                    | inr hve ↦ grind only (hve, inv)
+                    | inl hve ↦
+                        let b_eq : best2 ≡ i2 = grind only hve in
+                        let r1 = and_l hve in
+                        let h_rok : right_ok buf i2 ≡ true = and_r r1 in
+                        let h_ca : cur_alpha2 ≡ true = and_r (and_l r1) in
+                        let h_al : is_alpha (get_or buf i 0) ≡ true = and_r h_ca in
+                        inr (grind only (b_eq, pi), grind only (b_eq, bd), grind only (b_eq, h_al, pi), grind only (b_eq, h_rok))
+                  ]
+                in
+                let ih = email_domain_props k buf pos i2 labels cur_len2 cur_alpha2 last_alnum2 best2 lim (omega only pi) (omega only bd) inv2 in
+                grind only (hdm, hbd, ih)
+          ]
+    ]
+
+pub match_email_props : (prev : ℕ) (buf : List ℕ) (pos : ℕ) →
+    let n = match_email prev buf pos in
+    (n ≤ MAX_TOKEN_LEN)
+    × (0 < n →
+        (pos + n ≤ length buf)
+        × (left_ok prev ≡ true)
+        × (is_alnum (get_or buf pos 0) ≡ true)
+        × (is_alnum (get_or buf (pos + n - 1) 0) ≡ true)
+        × (right_ok buf (pos + n) ≡ true)
+        × ((k : ℕ) × (k ≤ TRIGGER_LOOKAHEAD) × (pos + k < length buf) × (is_trigger_byte (get_or buf (pos + k) 0) ≡ true)))
+match_email_props prev buf pos =
+    let local_lim = min (length buf) (pos + 64) in
+    let at_pos = email_local_go (local_lim - pos) buf pos in
+    let lb = email_local_bound (local_lim - pos) buf pos in
+    let d0 = at_pos + 1 in
+    let dom_lim = min (length buf) (pos + MAX_TOKEN_LEN) in
+    let end = email_domain_go (dom_lim - d0) buf d0 0 0 true false 0 in
+    let b0 = left_ok prev && ltb pos (length buf) && is_alnum (get_or buf pos 0) in
+    let b1 = ltb pos at_pos && ltb at_pos (length buf) && eqb (get_or buf at_pos 0) 64 && is_alnum (get_or buf (at_pos - 1) 0) in
+    elim (split_bool (ltb at_pos (length buf))) [
+      | inr hat ↦ (grind only hat, λ h. absurd (grind only (hat, h)))
+      | inl hat ↦
+          let d0_le_lim : d0 ≤ dom_lim = grind only (hat, lb.1) in
+          let di = email_domain_props (dom_lim - d0) buf pos d0 0 0 true false 0 dom_lim (omega only lb.0) (omega only d0_le_lim) (inl refl) in
+          elim di [
+            | inl z ↦ (grind only z, λ h. absurd (grind only (z, h)))
+            | inr ok ↦
+                (grind only ok.1,
+                 λ h.
+                   elim (split_bool b0) [
+                     | inr f0 ↦ absurd (grind only (f0, h))
+                     | inl t0 ↦
+                         elim (split_bool b1) [
+                           | inr f1 ↦ absurd (grind only (t0, f1, h))
+                           | inl t1 ↦
+                               let h_al0 : is_alnum (get_or buf pos 0) ≡ true = and_r t0 in
+                               let h_lok : left_ok prev ≡ true = and_l (and_l t0) in
+                               let h_at64 : eqb (get_or buf at_pos 0) 64 ≡ true = and_r (and_l t1) in
+                               let n_eq : match_email prev buf pos ≡ end - pos = grind only (t0, t1, ok.0) in
+                               let end_eq : pos + (end - pos) ≡ end = omega only ok.0 in
+                               let k_val = at_pos - pos in
+                               let at_eq : pos + k_val ≡ at_pos = omega only lb.0 in
+                               (grind only (n_eq, end_eq, ok.1),
+                                h_lok,
+                                h_al0,
+                                grind only (n_eq, end_eq, ok.0, ok.2),
+                                grind only (n_eq, end_eq, ok.3),
+                                (k_val, omega only (lb.0, lb.1), grind only (at_eq, hat), grind only (at_eq, h_at64)))
+                         ]
+                   ])
+          ]
+    ]
+
+-- ---- 5. Secret properties ----
+
+abbrev TailInv : (buf : List ℕ) (pos lim e : ℕ) → Type 0
+TailInv buf pos lim e =
+    (e ≡ 0)
+    ⊎ ((pos + 1 ≤ e) × (e ≤ lim) × (is_alnum (get_or buf (e - 1) 0) ≡ true) × (right_ok buf e ≡ true))
+
+pub secret_tail_props : (fuel : ℕ) (buf : List ℕ) (pos i last lim : ℕ) →
+    pos ≤ i →
+    i + fuel ≤ lim →
+    TailInv buf pos lim last →
+    TailInv buf pos lim (secret_tail_go fuel buf i last)
+secret_tail_props zero _ _ _ _ _ _ _ inv = inv
+secret_tail_props (suc k) buf pos i last lim pi bd inv =
+    elim (split_bool (is_secret_char (get_or buf i 0))) [
+      | inr hsc ↦ grind only (hsc, inv)
+      | inl hsc ↦
+          let good = is_alnum (get_or buf i 0) && right_ok buf (i + 1) in
+          let next_last = cond good (i + 1) last in
+          let inv2 : TailInv buf pos lim next_last =
+            elim (split_bool good) [
+              | inr hal ↦ grind only (hal, inv)
+              | inl hal ↦
+                  let b_eq : next_last ≡ i + 1 = grind only hal in
+                  let h_al : is_alnum (get_or buf i 0) ≡ true = and_l hal in
+                  let h_rk : right_ok buf (i + 1) ≡ true = and_r hal in
+                  inr (grind only (b_eq, pi), grind only (b_eq, bd), grind only (b_eq, h_al, pi), grind only (b_eq, h_rk))
+            ]
+          in
+          let ih = secret_tail_props k buf pos (i + 1) next_last lim (omega only pi) (omega only bd) inv2 in
+          grind only (hsc, ih)
+    ]
+
+pub secret_seg_bound : (fuel : ℕ) (buf : List ℕ) (i : ℕ) →
+    (i ≤ secret_seg_go fuel buf i) × (secret_seg_go fuel buf i ≤ i + fuel)
+secret_seg_bound zero _ _ = (omega, omega)
+secret_seg_bound (suc k) buf i =
+    elim (split_bool (is_secret_char (get_or buf i 0))) [
+      | inr h ↦ (grind only h, grind only h)
+      | inl h ↦
+          let ih = secret_seg_bound k buf (i + 1) in
+          (grind only (h, ih.0), grind only (h, ih.1))
+    ]
+
+pub akia_last_alnum : (fuel : ℕ) (buf : List ℕ) (i : ℕ) →
+    0 < fuel →
+    akia_body_go fuel buf i ≡ true →
+    is_alnum (get_or buf (i + fuel - 1) 0) ≡ true
+akia_last_alnum zero _ _ h _ = absurd (omega only h)
+akia_last_alnum (suc zero) buf i _ ok = grind only ok
+akia_last_alnum (suc (suc k)) buf i _ ok =
+    let ih = akia_last_alnum (suc k) buf (i + 1) omega (grind only ok) in
+    grind only ih
+
+pub match_sk_props : (prev : ℕ) (buf : List ℕ) (pos : ℕ) →
+    let n = match_sk prev buf pos in
+    (n ≤ MAX_TOKEN_LEN)
+    × (0 < n →
+        (pos + n ≤ length buf)
+        × (left_ok prev ≡ true)
+        × (is_alnum (get_or buf pos 0) ≡ true)
+        × (is_alnum (get_or buf (pos + n - 1) 0) ≡ true)
+        × (right_ok buf (pos + n) ≡ true)
+        × ((k : ℕ) × (k ≤ TRIGGER_LOOKAHEAD) × (pos + k < length buf) × (is_trigger_byte (get_or buf (pos + k) 0) ≡ true)))
+match_sk_props prev buf pos =
+    elim (split_bool (leb (pos + 3) (length buf))) [
+      | inr hle ↦ (grind only hle, λ h. absurd (grind only (hle, h)))
+      | inl hle ↦
+          let lim = min (length buf) (pos + MAX_TOKEN_LEN) in
+          let p3_le : pos + 3 ≤ lim = grind only hle in
+          let ti = secret_tail_props (lim - (pos + 3)) buf pos (pos + 3) 0 lim omega (omega only p3_le) (inl refl) in
+          elim ti [
+            | inl z ↦ (grind only z, λ h. absurd (grind only (z, h)))
+            | inr ok ↦
+                (grind only ok.1,
+                 λ h.
+                   (grind only (h, ok.0, ok.1),
+                    grind only h,
+                    grind only h,
+                    grind only (h, ok.0, ok.2),
+                    grind only (h, ok.0),
+                    (2, omega, grind only h, grind only h)))
+          ]
+    ]
+
+pub match_ghp_props : (prev : ℕ) (buf : List ℕ) (pos : ℕ) →
+    let n = match_ghp prev buf pos in
+    (n ≤ MAX_TOKEN_LEN)
+    × (0 < n →
+        (pos + n ≤ length buf)
+        × (left_ok prev ≡ true)
+        × (is_alnum (get_or buf pos 0) ≡ true)
+        × (is_alnum (get_or buf (pos + n - 1) 0) ≡ true)
+        × (right_ok buf (pos + n) ≡ true)
+        × ((k : ℕ) × (k ≤ TRIGGER_LOOKAHEAD) × (pos + k < length buf) × (is_trigger_byte (get_or buf (pos + k) 0) ≡ true)))
+match_ghp_props prev buf pos =
+    elim (split_bool (leb (pos + 4) (length buf))) [
+      | inr hle ↦ (grind only hle, λ h. absurd (grind only (hle, h)))
+      | inl hle ↦
+          let lim = min (length buf) (pos + MAX_TOKEN_LEN) in
+          let p4_le : pos + 4 ≤ lim = grind only hle in
+          let ti = secret_tail_props (lim - (pos + 4)) buf pos (pos + 4) 0 lim omega (omega only p4_le) (inl refl) in
+          elim ti [
+            | inl z ↦ (grind only z, λ h. absurd (grind only (z, h)))
+            | inr ok ↦
+                (grind only ok.1,
+                 λ h.
+                   (grind only (h, ok.0, ok.1),
+                    grind only h,
+                    grind only h,
+                    grind only (h, ok.0, ok.2),
+                    grind only (h, ok.0),
+                    (3, omega, grind only h, grind only h)))
+          ]
+    ]
+
+pub match_akia_props : (prev : ℕ) (buf : List ℕ) (pos : ℕ) →
+    let n = match_akia prev buf pos in
+    (n ≤ MAX_TOKEN_LEN)
+    × (0 < n →
+        (pos + n ≤ length buf)
+        × (left_ok prev ≡ true)
+        × (is_alnum (get_or buf pos 0) ≡ true)
+        × (is_alnum (get_or buf (pos + n - 1) 0) ≡ true)
+        × (right_ok buf (pos + n) ≡ true)
+        × ((k : ℕ) × (k ≤ TRIGGER_LOOKAHEAD) × (pos + k < length buf) × (is_trigger_byte (get_or buf (pos + k) 0) ≡ true)))
+match_akia_props prev buf pos =
+    (grind_qf,
+     λ h.
+       let c = cond_gt0 h in
+       let ok = c.0 in
+       let h_rok : right_ok buf (pos + 20) ≡ true = and_r ok in
+       let r1 = and_l ok in
+       let body_ok : akia_body_go 16 buf (pos + 4) ≡ true = and_r r1 in
+       let r2 = and_l r1 in
+       let r3 = and_l (and_l r2) in
+       let h_b1 : eqb (get_or buf (pos + 1) 0) 75 ≡ true = and_r r3 in
+       let r4 = and_l r3 in
+       let h_b0 : eqb (get_or buf pos 0) 65 ≡ true = and_r r4 in
+       let r5 = and_l r4 in
+       let h_len : leb (pos + 20) (length buf) ≡ true = and_r r5 in
+       let h_lok : left_ok prev ≡ true = and_l (and_l r5) in
+       let last_ok = akia_last_alnum 16 buf (pos + 4) omega body_ok in
+       (grind only (c.2, h_len),
+        h_lok,
+        grind only h_b0,
+        grind only (c.2, last_ok),
+        grind only (c.2, h_rok),
+        (1, omega, grind only h_len, grind only h_b1)))
+
+pub match_jwt_props : (prev : ℕ) (buf : List ℕ) (pos : ℕ) →
+    let n = match_jwt prev buf pos in
+    (n ≤ MAX_TOKEN_LEN)
+    × (0 < n →
+        (pos + n ≤ length buf)
+        × (left_ok prev ≡ true)
+        × (is_alnum (get_or buf pos 0) ≡ true)
+        × (is_alnum (get_or buf (pos + n - 1) 0) ≡ true)
+        × (right_ok buf (pos + n) ≡ true)
+        × ((k : ℕ) × (k ≤ TRIGGER_LOOKAHEAD) × (pos + k < length buf) × (is_trigger_byte (get_or buf (pos + k) 0) ≡ true)))
+match_jwt_props prev buf pos =
+    let lim = min (length buf) (pos + MAX_TOKEN_LEN) in
+    let p1 = secret_seg_go (lim - (pos + 3)) buf (pos + 3) in
+    let b1 = secret_seg_bound (lim - (pos + 3)) buf (pos + 3) in
+    let p2 = secret_seg_go (lim - (p1 + 1)) buf (p1 + 1) in
+    let b2 = secret_seg_bound (lim - (p1 + 1)) buf (p1 + 1) in
+    let end = secret_tail_go (lim - (p2 + 1)) buf (p2 + 1) 0 in
+    let c0 = left_ok prev && not (eqb prev 95) && leb (pos + 17) (length buf)
+             && eqb (get_or buf pos 0) 101 && eqb (get_or buf (pos + 1) 0) 121 && eqb (get_or buf (pos + 2) 0) 74 in
+    let c1 = leb (pos + 7) p1 && ltb p1 lim && eqb (get_or buf p1 0) 46 in
+    let c2 = leb (p1 + 5) p2 && ltb p2 lim && eqb (get_or buf p2 0) 46 in
+    let c3 = leb (p2 + 5) end && right_ok buf end in
+    elim (split_bool (ltb p2 lim)) [
+      | inr hp2 ↦ (grind only hp2, λ h. absurd (grind only (hp2, h)))
+      | inl hp2 ↦
+          let p2_le : p2 + 1 ≤ lim = grind only hp2 in
+          let ti = secret_tail_props (lim - (p2 + 1)) buf pos (p2 + 1) 0 lim (omega only (b1.0, b2.0)) (omega only p2_le) (inl refl) in
+          elim ti [
+            | inl z ↦ (grind only z, λ h. absurd (grind only (z, h)))
+            | inr ok ↦
+                (grind only ok.1,
+                 λ h.
+                   elim (split_bool c0) [
+                     | inr f0 ↦ absurd (grind only (f0, h))
+                     | inl t0 ↦
+                         elim (split_bool c1) [
+                           | inr f1 ↦ absurd (grind only (t0, f1, h))
+                           | inl t1 ↦
+                               elim (split_bool c2) [
+                                 | inr f2 ↦ absurd (grind only (t0, t1, f2, h))
+                                 | inl t2 ↦
+                                     elim (split_bool c3) [
+                                       | inr f3 ↦ absurd (grind only (t0, t1, t2, f3, h))
+                                       | inl t3 ↦
+                                           let h_b2 : eqb (get_or buf (pos + 2) 0) 74 ≡ true = and_r t0 in
+                                           let r1 = and_l t0 in
+                                           let h_b0 : eqb (get_or buf pos 0) 101 ≡ true = and_r (and_l r1) in
+                                           let r2 = and_l (and_l r1) in
+                                           let h_len : leb (pos + 17) (length buf) ≡ true = and_r r2 in
+                                           let h_lok : left_ok prev ≡ true = and_l (and_l r2) in
+                                           let h_rok : right_ok buf end ≡ true = and_r t3 in
+                                           let n_eq : match_jwt prev buf pos ≡ end - pos = grind only (t0, t1, t2, t3) in
+                                           let end_eq : pos + (end - pos) ≡ end = omega only ok.0 in
+                                           (grind only (n_eq, end_eq, ok.1),
+                                            h_lok,
+                                            grind only h_b0,
+                                            grind only (n_eq, end_eq, ok.0, ok.2),
+                                            grind only (n_eq, end_eq, h_rok),
+                                            (2, omega, grind only h_len, grind only h_b2))
+                                     ]
+                               ]
+                         ]
+                   ])
+          ]
+    ]
+
+pub match_secret_props : (prev : ℕ) (buf : List ℕ) (pos : ℕ) →
+    let n = match_secret prev buf pos in
+    (n ≤ MAX_TOKEN_LEN)
+    × (0 < n →
+        (pos + n ≤ length buf)
+        × (left_ok prev ≡ true)
+        × (is_alnum (get_or buf pos 0) ≡ true)
+        × (is_alnum (get_or buf (pos + n - 1) 0) ≡ true)
+        × (right_ok buf (pos + n) ≡ true)
+        × ((k : ℕ) × (k ≤ TRIGGER_LOOKAHEAD) × (pos + k < length buf) × (is_trigger_byte (get_or buf (pos + k) 0) ≡ true)))
+match_secret_props prev buf pos =
+    let s1 = match_sk_props prev buf pos in
+    let s2 = match_ghp_props prev buf pos in
+    let s3 = match_akia_props prev buf pos in
+    let s4 = match_jwt_props prev buf pos in
+    (grind only (s1.0, s2.0, s3.0, s4.0),
+     λ h.
+       let c1 : (0 < match_sk prev buf pos) ⊎ (match_sk prev buf pos ≡ 0) = omega in
+       elim c1 [
+         | inl h1 ↦
+             let eq : match_secret prev buf pos ≡ match_sk prev buf pos = grind only h1 in
+             rw eq (s1.1 h1)
+         | inr z1 ↦
+             let c2 : (0 < match_ghp prev buf pos) ⊎ (match_ghp prev buf pos ≡ 0) = omega in
+             elim c2 [
+               | inl h2 ↦
+                   let eq : match_secret prev buf pos ≡ match_ghp prev buf pos = grind only (z1, h2) in
+                   rw eq (s2.1 h2)
+               | inr z2 ↦
+                   let c3 : (0 < match_akia prev buf pos) ⊎ (match_akia prev buf pos ≡ 0) = omega in
+                   elim c3 [
+                     | inl h3 ↦
+                         let eq : match_secret prev buf pos ≡ match_akia prev buf pos = grind only (z1, z2, h3) in
+                         rw eq (s3.1 h3)
+                     | inr z3 ↦
+                         let eq : match_secret prev buf pos ≡ match_jwt prev buf pos = grind only (z1, z2, z3) in
+                         let h4 : 0 < match_jwt prev buf pos = grind only (eq, h) in
+                         rw eq (s4.1 h4)
+                   ]
+             ]
+       ])
+
+-- ---- 6. Combined detect_at meta-theorems ----
+
+pub pick_best_zero : (l1 l2 l3 l4 l5 : ℕ) → (pick_best l1 l2 l3 l4 l5).1 ≡ 0 → (pick_best l1 l2 l3 l4 l5).0 ≡ 0
+pick_best_zero l1 l2 l3 l4 l5 hz = grind only hz
+
+pub pick_best_pos : (l1 l2 l3 l4 l5 : ℕ) → 0 < (pick_best l1 l2 l3 l4 l5).1 →
+    let r = pick_best l1 l2 l3 l4 l5 in
+    ((r.0 ≡ KIND_SECRET) × (r.1 ≡ l1) × (0 < l1))
+    ⊎ ((r.0 ≡ KIND_CARD) × (r.1 ≡ l2) × (0 < l2))
+    ⊎ ((r.0 ≡ KIND_EMAIL) × (r.1 ≡ l3) × (0 < l3))
+    ⊎ ((r.0 ≡ KIND_SSN) × (r.1 ≡ l4) × (0 < l4))
+    ⊎ ((r.0 ≡ KIND_IP) × (r.1 ≡ l5) × (0 < l5))
+pick_best_pos l1 l2 l3 l4 l5 hp = grind only hp
+
+pub detect_props : (prev : ℕ) (buf : List ℕ) (pos : ℕ) →
+    let r = detect_at prev buf pos in
+    (r.1 ≤ MAX_TOKEN_LEN)
+    × (r.1 ≡ 0 → r.0 ≡ 0)
+    × (0 < r.1 →
+        (1 ≤ r.0)
+        × (r.0 ≤ 5)
+        × (pos + r.1 ≤ length buf)
+        × (left_ok prev ≡ true)
+        × (is_alnum (get_or buf pos 0) ≡ true)
+        × (is_alnum (get_or buf (pos + r.1 - 1) 0) ≡ true)
+        × (right_ok buf (pos + r.1) ≡ true)
+        × ((k : ℕ) × (k ≤ TRIGGER_LOOKAHEAD) × (pos + k < length buf) × (is_trigger_byte (get_or buf (pos + k) 0) ≡ true)))
+detect_props prev buf pos =
+    let p_sec = match_secret_props prev buf pos in
+    let p_card = match_card_props prev buf pos in
+    let p_email = match_email_props prev buf pos in
+    let p_ssn = match_ssn_props prev buf pos in
+    let p_ip = match_ipv4_props prev buf pos in
+    let l1 = match_secret prev buf pos in
+    let l2 = match_card prev buf pos in
+    let l3 = match_email prev buf pos in
+    let l4 = match_ssn prev buf pos in
+    let l5 = match_ipv4 prev buf pos in
+    (grind only (p_sec.0, p_card.0, p_email.0, p_ssn.0, p_ip.0),
+     λ hz. pick_best_zero l1 l2 l3 l4 l5 hz,
+     λ hp.
+       let r = detect_at prev buf pos in
+       let which = pick_best_pos l1 l2 l3 l4 l5 hp in
+       elim which [
+         | inl w ↦
+             let p = p_sec.1 w.2 in
+             (grind only w.0, grind only w.0, rw w.1 p.0, p.1, p.2, rw w.1 p.3, rw w.1 p.4, p.5)
+         | inr (inl w) ↦
+             let p = p_card.1 w.2 in
+             (grind only w.0, grind only w.0, rw w.1 p.0, p.1, p.2, rw w.1 p.3, rw w.1 p.4, p.5)
+         | inr (inr (inl w)) ↦
+             let p = p_email.1 w.2 in
+             (grind only w.0, grind only w.0, rw w.1 p.0, p.1, p.2, rw w.1 p.3, rw w.1 p.4, p.5)
+         | inr (inr (inr (inl w))) ↦
+             let p = p_ssn.1 w.2 in
+             (grind only w.0, grind only w.0, rw w.1 p.0, p.1, p.2, rw w.1 p.3, rw w.1 p.4, p.5)
+         | inr (inr (inr (inr w))) ↦
+             let p = p_ip.1 w.2 in
+             (grind only w.0, grind only w.0, rw w.1 p.0, p.1, p.2, rw w.1 p.3, rw w.1 p.4, p.5)
+       ])
+
+pub detect_zero_of_no_trigger : (prev : ℕ) (buf : List ℕ) (pos : ℕ) →
+    ((k : ℕ) → k ≤ TRIGGER_LOOKAHEAD → pos + k < length buf → is_trigger_byte (get_or buf (pos + k) 0) ≡ false) →
+    detect_at prev buf pos ≡ (KIND_NONE, 0)
+detect_zero_of_no_trigger prev buf pos no_trig =
+    let dp = detect_props prev buf pos in
+    let c : (0 < (detect_at prev buf pos).1) ⊎ ((detect_at prev buf pos).1 ≡ 0) = omega in
+    elim c [
+      | inl hp ↦
+          let tr = (dp.2 hp).7 in
+          absurd (grind only (tr.3, no_trig tr.0 tr.1 tr.2))
+      | inr hz ↦ grind only (hz, dp.1 hz)
+    ]
+
+pub detect_len_le_buf : (prev : ℕ) (buf : List ℕ) (pos : ℕ) →
+    pos ≤ length buf →
+    pos + (detect_at prev buf pos).1 ≤ length buf
+detect_len_le_buf prev buf pos ple =
+    let dp = detect_props prev buf pos in
+    let c : (0 < (detect_at prev buf pos).1) ⊎ ((detect_at prev buf pos).1 ≡ 0) = omega in
+    elim c [
+      | inl hp ↦ (dp.2 hp).2
+      | inr hz ↦ omega only (ple, hz)
+    ]

@@ -1,0 +1,32 @@
+from Prim.Native.Nat use ℕ
+from Rattle.detectors.specs.Card use match_card
+from Rattle.detectors.specs.Chars use
+    KIND_CARD, KIND_EMAIL, KIND_IP, KIND_NONE, KIND_SECRET, KIND_SSN
+from Rattle.detectors.specs.Email use match_email
+from Rattle.detectors.specs.Ipv4 use match_ipv4
+from Rattle.detectors.specs.Secret use match_secret
+from Rattle.detectors.specs.Ssn use match_ssn
+from native.Bool use ltb
+from std.Bool use cond
+from std.List use List
+
+-- Leftmost-longest with fixed tie-break priority: Secret > Card > Email > SSN > IPv4
+abbrev pub pick_best : (l_sec l_card l_email l_ssn l_ip : ℕ) → ℕ × ℕ
+pick_best l_sec l_card l_email l_ssn l_ip =
+  let b1 = cond (ltb 0 l_sec) (KIND_SECRET, l_sec) (KIND_NONE, 0) in
+  let b2 = cond (ltb b1.1 l_card) (KIND_CARD, l_card) b1 in
+  let b3 = cond (ltb b2.1 l_email) (KIND_EMAIL, l_email) b2 in
+  let b4 = cond (ltb b3.1 l_ssn) (KIND_SSN, l_ssn) b3 in
+  cond (ltb b4.1 l_ip) (KIND_IP, l_ip) b4
+
+abbrev pub detect_at : (prev : ℕ) (buf : List ℕ) (pos : ℕ) → ℕ × ℕ
+detect_at prev buf pos =
+  pick_best
+    (match_secret prev buf pos)
+    (match_card prev buf pos)
+    (match_email prev buf pos)
+    (match_ssn prev buf pos)
+    (match_ipv4 prev buf pos)
+
+abbrev pub detect_len : (prev : ℕ) (buf : List ℕ) (pos : ℕ) → ℕ
+detect_len prev buf pos = (detect_at prev buf pos).1
